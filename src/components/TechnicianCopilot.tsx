@@ -1,18 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  Activity,
   AlertTriangle,
   BookOpen,
   Camera,
   Check,
   ClipboardCheck,
   Copy,
-  Factory,
+  ExternalLink,
+  Eye,
   FileText,
+  HeartPulse,
   Image as ImageIcon,
   ImagePlus,
   KeyRound,
   Lock,
+  MessageSquare,
   Mic,
   Package,
   Radio,
@@ -20,11 +24,8 @@ import {
   ScanLine,
   Send,
   ShieldAlert,
-  ShieldCheck,
   Stethoscope,
-  Unlock,
-  Volume2,
-  VolumeX,
+  Video,
   X,
 } from "lucide-react";
 import {
@@ -53,9 +54,12 @@ import {
 } from "../types";
 import { DiagnosisReportData, DiagnosisReportModal } from "./DiagnosisReportModal";
 import { MachineVitalsCard, TriageLevel, VitalItem } from "./MachineVitalsCard";
+import { CallFocusCaptions } from "./avatar/CallFocusCaptions";
 import { HoloFloatingCards } from "./avatar/HoloFloatingCards";
 import { HoloStageBackdrop } from "./avatar/HoloStageBackdrop";
 import { HoloTechnicianAvatar, ShieldPulseMode } from "./avatar/HoloTechnicianAvatar";
+import { LatencyGauge } from "./avatar/LatencyGauge";
+import { LotoLockSequence } from "./avatar/LotoLockSequence";
 
 interface Props {
   externalStartTrigger: number;
@@ -67,6 +71,12 @@ interface Props {
   onConnectionStatusChange: (status: ConnectionStatus) => void;
   onSafetyIntervention?: () => void;
   onJudgeEvent: (updater: (prev: JudgeChecklistState) => JudgeChecklistState) => void;
+  onWorkOrderCreated?: (wo: {
+    wo_id: string;
+    machine_id: string;
+    priority: string;
+    cmms_provider?: string;
+  }) => void;
   onToast: (toast: Omit<ToastItem, "id">) => void;
 }
 
@@ -259,6 +269,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
   onConnectionStatusChange,
   onSafetyIntervention,
   onJudgeEvent,
+  onWorkOrderCreated,
   onToast,
 }) => {
   const effectiveLang: LanguageCode =
@@ -289,6 +300,13 @@ export const TechnicianCopilot: React.FC<Props> = ({
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
   const [p50LatencyMs, setP50LatencyMs] = useState<number | null>(null);
   const [latencyHistory, setLatencyHistory] = useState<number[]>([]);
+  const [clientLatencySamples, setClientLatencySamples] = useState<number[]>([]);
+  const [latencyPulseKey, setLatencyPulseKey] = useState(0);
+  const [lotoShockwaveKey, setLotoShockwaveKey] = useState(0);
+  const [captionActivityTick, setCaptionActivityTick] = useState(0);
+  const [focusSheet, setFocusSheet] = useState<
+    "vitals" | "vision" | "transcript" | "tools" | "stage" | null
+  >(null);
   const [tokens, setTokens] = useState<TokenBreakdown | null>(null);
   const [recentTools, setRecentTools] = useState<ToolActionEvent[]>([]);
 
@@ -607,6 +625,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
       setConnecting(false);
       setTextOnlyMode(false);
       setIsAiSpeaking(false);
+      setFocusSheet(null);
       onSessionStateChange?.(false);
     },
     [onSessionStateChange, teardownAttempt]
@@ -805,6 +824,8 @@ export const TechnicianCopilot: React.FC<Props> = ({
         manualStopRef.current = false;
         retryAttemptRef.current = 0;
         setReconnectLabel(null);
+        setClientLatencySamples([]);
+        setLatencyPulseKey(0);
       }
 
       if (retryTimerRef.current) {
@@ -986,6 +1007,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
             detail: loopMsg,
           });
         } else if (msg.type === "transcript_user") {
+          setCaptionActivityTick((n) => n + 1);
           if (msg.partial) {
             setPartialUser(msg.text || "");
           } else {
@@ -996,6 +1018,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
             if (uAlarm) setActiveAlarmCode(uAlarm[1]);
           }
         } else if (msg.type === "transcript_agent") {
+          setCaptionActivityTick((n) => n + 1);
           if (msg.partial) {
             setPartialAgent(msg.text || "");
           } else {
@@ -1044,6 +1067,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
             if (!prevLotoConfirmedRef.current && msg.lotoConfirmed) {
               setLotoConfirmedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
               setLotoJustBurst(true);
+              setLotoShockwaveKey((n) => n + 1);
               safeVibrate(30);
               appendTranscript("system", `LOTO confirmed · ${msg.machineId || activeMachine}`);
               onToast({
@@ -1065,6 +1089,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
             if (!prevLotoConfirmedRef.current && msg.lotoConfirmed) {
               setLotoConfirmedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
               setLotoJustBurst(true);
+              setLotoShockwaveKey((n) => n + 1);
               safeVibrate(30);
               appendTranscript("system", `LOTO confirmed · ${msg.machineId || activeMachine}`);
               onToast({
@@ -1147,6 +1172,16 @@ export const TechnicianCopilot: React.FC<Props> = ({
             fault_summary: msg.wo.fault_summary,
             parts_needed: msg.wo.parts_needed || [],
             priority: msg.wo.priority,
+            cmms_provider: msg.wo.cmms_provider ? String(msg.wo.cmms_provider) : undefined,
+            cmms_id: msg.wo.cmms_id ? String(msg.wo.cmms_id) : undefined,
+            cmms_url: msg.wo.cmms_url ? String(msg.wo.cmms_url) : undefined,
+            cmms_sync: msg.wo.cmms_sync,
+          });
+          onWorkOrderCreated?.({
+            wo_id: String(msg.wo.wo_id),
+            machine_id: String(msg.wo.machine_id),
+            priority: String(msg.wo.priority || "medium"),
+            cmms_provider: msg.wo.cmms_provider ? String(msg.wo.cmms_provider) : undefined,
           });
           const mInfo = MACHINES_META[msg.wo.machine_id] || {
             name: msg.wo.machine_id,
@@ -1218,6 +1253,10 @@ export const TechnicianCopilot: React.FC<Props> = ({
             setLastLatencyMs(msg.replyLatencyMs);
             setP50LatencyMs(msg.p50LatencyMs);
             setLatencyHistory((prev) => [...prev, msg.replyLatencyMs].slice(-10));
+            if (typeof msg.replyLatencyMs === "number") {
+              setClientLatencySamples((prev) => [...prev, msg.replyLatencyMs]);
+              setLatencyPulseKey((n) => n + 1);
+            }
           }
           onJudgeEvent((prev) => ({ ...prev, latencyVisible: true }));
         } else if (msg.type === "cost" && msg.tokens) {
@@ -1353,6 +1392,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
       onSafetyIntervention,
       onSessionStateChange,
       onToast,
+      onWorkOrderCreated,
       partsCatalog,
       pulseThinking,
       stopSession,
@@ -1397,6 +1437,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
     if (allChecked && !prevLotoConfirmedRef.current) {
       setLotoConfirmedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
       setLotoJustBurst(true);
+      setLotoShockwaveKey((n) => n + 1);
       safeVibrate(30);
       window.setTimeout(() => setLotoJustBurst(false), 900);
     } else if (!allChecked) {
@@ -1979,10 +2020,27 @@ export const TechnicianCopilot: React.FC<Props> = ({
   const shieldPulse: ShieldPulseMode =
     safetyShieldActive || orbStatus === "error"
       ? "red"
+      : lotoConfirmed
+      ? "green"
       : !lotoConfirmed &&
         (connected || connecting || Boolean(resolvedAlarm) || escalatedOverlay || stage === "ESCALATE")
       ? "amber"
       : "none";
+
+  const isCallFocus = connected || connecting;
+  const lastUserEntry = [...transcript].reverse().find((t) => t.role === "user");
+  const lastAgentEntry = [...transcript].reverse().find((t) => t.role === "agent");
+  const captionUserLine = partialUser || lastUserEntry?.text || "";
+  const captionAgentLine = partialAgent || lastAgentEntry?.text || "";
+  const captionUserLang = partialUser
+    ? detectUnicodeLanguage(partialUser) || effectiveLang
+    : lastUserEntry?.lang || effectiveLang;
+  const captionAgentLang = partialAgent
+    ? detectUnicodeLanguage(partialAgent) || effectiveLang
+    : lastAgentEntry?.lang || effectiveLang;
+
+  const sheetOverlayClass =
+    "fixed inset-x-0 bottom-0 md:inset-x-auto md:top-20 md:bottom-4 md:right-4 md:w-[480px] z-20 max-h-[72vh] md:max-h-none overflow-y-auto rounded-t-3xl md:rounded-3xl border border-[var(--hud-border-strong)] bg-[var(--hud-bg-elevated)] shadow-2xl p-4 sm:p-5";
 
   const latestPartEvent =
     recentTools.find((e) => e.tool === "check_spare_parts_inventory") || null;
@@ -1997,7 +2055,32 @@ export const TechnicianCopilot: React.FC<Props> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-5">
-      {/* SAFETY PRIORITY LAYER — Always ABOVE the avatar at full contrast, NEVER hidden or blurred */}
+      {/* Always-mounted file inputs so 1-tap photo/upload works in Call Focus mode */}
+      <input
+        ref={takePhotoInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void processAndSendPhotoFile(file);
+        }}
+      />
+      <input
+        ref={uploadPhotoInputRef}
+        type="file"
+        accept="image/*,application/pdf,.txt,.md"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void processUploadedFile(file);
+        }}
+      />
+
+      {/* SAFETY PRIORITY LAYER — Always ABOVE the avatar & sheets at full contrast, NEVER hidden or blurred */}
       <div className="relative z-30 space-y-3">
         {/* Status / Error / Access Code Banners */}
         <div aria-live="polite" className="space-y-2.5">
@@ -2167,6 +2250,17 @@ export const TechnicianCopilot: React.FC<Props> = ({
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      {readbackCard.cmms_url && (
+                        <a
+                          href={readbackCard.cmms_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hud-btn min-h-[56px] px-4 py-2 rounded-xl border border-[#22C55E]/60 bg-[#22C55E]/15 text-[#22C55E] text-xs font-bold inline-flex items-center gap-1.5"
+                        >
+                          <ExternalLink className="w-4 h-4 shrink-0" />
+                          <span>MaintainX</span>
+                        </a>
+                      )}
                       {readbackCard.wo_id && (
                         <button
                           type="button"
@@ -2210,108 +2304,33 @@ export const TechnicianCopilot: React.FC<Props> = ({
           )}
         </AnimatePresence>
 
-        {/* LOTO SAFETY LOCK & E-STOP CHECKLIST — Always ABOVE avatar, solid full contrast */}
-        <section
-          aria-label={ui.lotoTitle}
-          className={`safety-priority-surface rounded-[20px] p-[3px] transition-all duration-300 ${
-            lotoConfirmed ? "bg-[#22C55E]/45" : "hazard-stripes"
-          }`}
-        >
-          <div className="rounded-[17px] border border-[var(--hud-border-strong)] p-4 sm:p-5 space-y-3 bg-[var(--hud-bg-elevated)]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 relative">
-                {lotoJustBurst && (
-                  <span className="absolute -inset-2 rounded-full border-2 border-[#22C55E] animate-ring-burst pointer-events-none" />
-                )}
-                <div
-                  className={`w-11 h-11 rounded-xl flex items-center justify-center border ${
-                    lotoConfirmed
-                      ? "bg-[#22C55E]/15 border-[#22C55E]/60 text-[#22C55E]"
-                      : "bg-[#F59E0B]/15 border-[#F59E0B]/60 text-[#F59E0B]"
-                  }`}
-                >
-                  {lotoConfirmed ? (
-                    <ShieldCheck className="w-6 h-6" />
-                  ) : (
-                    <ShieldAlert className="w-6 h-6" />
-                  )}
-                </div>
-                <div lang={activeLangMeta.htmlLang}>
-                  <h2 className="text-sm sm:text-base font-bold leading-tight">
-                    {ui.lotoTitle}
-                  </h2>
-                  <p
-                    className={`text-xs font-mono mt-0.5 flex items-center gap-1 ${
-                      lotoConfirmed ? "text-[#22C55E]" : "text-[#F59E0B]"
-                    }`}
-                  >
-                    {lotoConfirmed ? (
-                      <>
-                        <Unlock className="w-3.5 h-3.5" />
-                        <span>{ui.lotoConfirmedBanner} · {activeMachine}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>{ui.lotoLockedBanner}</span>
-                      </>
-                    )}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5" lang={activeLangMeta.htmlLang}>
-              {(
-                [
-                  { key: "estop", label: ui.lotoSteps[0] },
-                  { key: "isolatorOff", label: ui.lotoSteps[1] },
-                  { key: "lockAndTag", label: ui.lotoSteps[2] },
-                ] as const
-              ).map((item) => {
-                const checked = lotoChecklist[item.key];
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => toggleLotoItem(item.key)}
-                    aria-pressed={checked}
-                    className={`hud-btn w-full min-h-[56px] px-4 py-3 rounded-xl border flex items-center justify-between gap-3 text-left text-sm transition-colors ${
-                      checked
-                        ? "bg-[#22C55E]/14 border-[#22C55E]/65 font-semibold"
-                        : "bg-[var(--hud-surface-subtle)] border-[var(--hud-border-strong)] hover:border-[#F59E0B]/70"
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                    <span
-                      className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                        checked
-                          ? "bg-[#22C55E] border-[#22C55E] text-[#07090D]"
-                          : "border-[var(--hud-border-strong)] text-transparent"
-                      }`}
-                    >
-                      <svg viewBox="0 0 20 20" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.5">
-                        <motion.path
-                          d="M4.5 10.5l3.5 3.5 7.5-8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          initial={false}
-                          animate={{ pathLength: checked ? 1 : 0, opacity: checked ? 1 : 0 }}
-                          transition={{ duration: 0.25 }}
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
+        {/* LOTO SAFETY LOCK SEQUENCE — Always ABOVE avatar, solid full contrast */}
+        <LotoLockSequence
+          title={ui.lotoTitle}
+          confirmedBanner={ui.lotoConfirmedBanner}
+          lockedBanner={ui.lotoLockedBanner}
+          activeMachine={activeMachine}
+          steps={ui.lotoSteps}
+          checklist={lotoChecklist}
+          lotoConfirmed={lotoConfirmed}
+          lotoJustBurst={lotoJustBurst}
+          htmlLang={activeLangMeta.htmlLang}
+          onToggle={toggleLotoItem}
+        />
       </div>
 
-      {/* Main Holo-Command Responsive Grid:
-          Desktop 3 columns: Left (Vitals + Stage + Metrics) | Center (Holo Technician Avatar Hero + Floating Cards) | Right (Vision + Transcript) */}
-      <div className="copilot-grid">
+      {/* Call Focus Sheet Dismiss Backdrop (stays below Safety Priority Layer z-30) */}
+      {isCallFocus && focusSheet !== null && (
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={() => setFocusSheet(null)}
+          className="fixed inset-0 z-[15] bg-black/55 cursor-default"
+        />
+      )}
+
+      {/* Main Holo-Command Responsive Grid (switches smoothly to Call Focus Arena during live call) */}
+      <div className={isCallFocus ? "space-y-4" : "copilot-grid"}>
         {/* 1. HOLO TECHNICIAN AVATAR STAGE */}
         <section className="area-voice hud-panel holo-edge relative overflow-hidden p-4 sm:p-5 flex flex-col justify-between gap-4">
           <HoloStageBackdrop cameraActive={cameraActive} camStream={camStreamState} />
@@ -2336,102 +2355,283 @@ export const TechnicianCopilot: React.FC<Props> = ({
                   )}
                 </h1>
               </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {/* RNNoise on/off (A/B under factory noise) */}
-                <button
-                  type="button"
-                  onClick={toggleRnnoise}
-                  aria-pressed={rnnoiseOn}
-                  title={
-                    rnnoiseReady === false
-                      ? "RNNoise could not load in this browser; using browser noise suppression"
-                      : "On-device RNNoise noise suppression"
-                  }
-                  className={`hud-btn min-h-[56px] px-4 py-2 rounded-full border text-xs font-mono inline-flex items-center gap-2 shrink-0 ${
-                    rnnoiseOn && rnnoiseReady !== false
-                      ? "border-[#10B981] bg-[#10B981]/15 text-[#10B981]"
-                      : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
-                  }`}
-                >
-                  <span>RNNoise {rnnoiseReady === false ? "N/A" : rnnoiseOn ? "ON" : "OFF"}</span>
-                </button>
-
-                {/* Demo Noise Pill */}
-                <button
-                  type="button"
-                  onClick={toggleNoiseBed}
-                  aria-pressed={noiseOn}
-                  className={`hud-btn min-h-[56px] px-4 py-2 rounded-full border text-xs font-mono inline-flex items-center gap-2 shrink-0 ${
-                    noiseOn
-                      ? "border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]"
-                      : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
-                  }`}
-                >
-                  {noiseOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                  <Factory className="w-4 h-4" />
-                  <span lang={activeLangMeta.htmlLang}>
-                    {ui.factoryNoise} {noiseOn ? "ON" : "OFF"}
-                  </span>
-                  {noiseOn && (
-                    <span className="inline-flex items-end gap-[2px] h-3" aria-hidden="true">
-                      <span className="w-[2px] h-2 bg-[#F59E0B] animate-pulse" />
-                      <span className="w-[2px] h-3 bg-[#F59E0B] animate-pulse" />
-                      <span className="w-[2px] h-1.5 bg-[#F59E0B] animate-pulse" />
-                    </span>
-                  )}
-                </button>
-              </div>
             </div>
 
-            <HoloTechnicianAvatar
-              status={orbStatus}
-              isThinking={isThinkingActive || analyzingDoc}
-              lotoConfirmed={lotoConfirmed}
-              shieldPulse={shieldPulse}
-              bargeInMs={bargeInMs}
-              micLevelRef={micLevelRef}
-              playerRef={playerRef}
-              errorMessage={errorMsg}
-              reconnectLabel={reconnectLabel}
-              labels={ui}
-              onOrbClick={() => {
-                if (connected || connecting) stopSession(true);
-                else void startSession();
-              }}
-              onRetryMic={() => void retryMic()}
-            />
+            {/* Centered Holo Technician Avatar + Live Latency Gauge Beside It */}
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-4 sm:gap-7 py-1">
+              <HoloTechnicianAvatar
+                status={orbStatus}
+                isThinking={isThinkingActive || analyzingDoc}
+                lotoConfirmed={lotoConfirmed}
+                shieldPulse={shieldPulse}
+                lotoShockwaveKey={lotoShockwaveKey}
+                focusMode={isCallFocus}
+                bargeInMs={bargeInMs}
+                micLevelRef={micLevelRef}
+                playerRef={playerRef}
+                errorMessage={errorMsg}
+                reconnectLabel={reconnectLabel}
+                labels={ui}
+                onOrbClick={() => {
+                  if (connected || connecting) stopSession(true);
+                  else void startSession();
+                }}
+                onRetryMic={() => void retryMic()}
+              />
 
-            {/* Floating Glassmorphism Context Cards (Parts + Work Orders) */}
-            <HoloFloatingCards
-              activeMachine={activeMachine}
-              lotoConfirmed={lotoConfirmed}
-              lotoConfirmedLabel={ui.lotoConfirmedBanner}
-              lotoLockedLabel={ui.lotoLockedBanner}
-              partsLabel={ui.readbackParts}
-              machineLabel={ui.readbackMachine}
-              priorityLabel={ui.readbackPriority}
-              readbackCard={readbackCard}
-              latestPartEvent={latestPartEvent}
-              matchedPart={matchedPart}
-              latestWoEvent={latestWoEvent}
-            />
+              <LatencyGauge
+                lastLatencyMs={lastLatencyMs}
+                samplesMs={clientLatencySamples}
+                pulseKey={latencyPulseKey}
+                rnnoiseOn={rnnoiseOn}
+                rnnoiseReady={rnnoiseReady}
+                noiseOn={noiseOn}
+                rnnoiseTitle={
+                  rnnoiseReady === false
+                    ? "RNNoise could not load in this browser; using browser noise suppression"
+                    : "On-device RNNoise noise suppression"
+                }
+                factoryNoiseLabel={ui.factoryNoise}
+                onToggleRnnoise={toggleRnnoise}
+                onToggleNoise={toggleNoiseBed}
+              />
+            </div>
+
+            {/* Call Focus Mode: Live Auto-Fading Captions + Icon-Only Bottom Dock */}
+            {isCallFocus ? (
+              <div className="space-y-3">
+                <CallFocusCaptions
+                  userLine={captionUserLine}
+                  agentLine={captionAgentLine}
+                  userLang={captionUserLang}
+                  agentLang={captionAgentLang}
+                  activityTick={captionActivityTick}
+                />
+
+                {/* Icon-only bottom dock: 1-tap vision controls + collapsed panel sheets (all >= 56px) */}
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2 border-t border-[var(--hud-border)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void startLiveCamera();
+                      setFocusSheet("vision");
+                    }}
+                    aria-label="Live Camera"
+                    title="Live Camera"
+                    className={`hud-btn min-h-[56px] min-w-[56px] rounded-2xl border flex items-center justify-center transition-colors ${
+                      visionMode === "camera" && cameraActive
+                        ? "border-[#22D3EE] bg-[#22D3EE]/18 text-[#22D3EE]"
+                        : "border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                    }`}
+                  >
+                    <Video className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => takePhotoInputRef.current?.click()}
+                    aria-label={ui.takePhoto}
+                    title={ui.takePhoto}
+                    className={`hud-btn min-h-[56px] min-w-[56px] rounded-2xl border flex items-center justify-center transition-colors ${
+                      visionMode === "photo"
+                        ? "border-[#22D3EE] bg-[#22D3EE]/18 text-[#22D3EE]"
+                        : "border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                    }`}
+                  >
+                    <Camera className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={analyzingDoc}
+                    onClick={() => uploadPhotoInputRef.current?.click()}
+                    aria-label={ui.uploadLabel}
+                    title={ui.uploadLabel}
+                    className="hud-btn min-h-[56px] min-w-[56px] rounded-2xl border border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)] flex items-center justify-center transition-colors"
+                  >
+                    <ImagePlus className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopCamera();
+                      setVisionMode("simulator");
+                      setFocusSheet("vision");
+                    }}
+                    aria-label="HMI Sim"
+                    title="HMI Sim"
+                    className={`hud-btn min-h-[56px] min-w-[56px] rounded-2xl border flex items-center justify-center transition-colors ${
+                      visionMode === "simulator"
+                        ? "border-[#22D3EE] bg-[#22D3EE]/18 text-[#22D3EE]"
+                        : "border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                    }`}
+                  >
+                    <ScanLine className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={sendAlarmFrame}
+                    aria-label={ui.sendAlarmFrame}
+                    title={ui.sendAlarmFrame}
+                    className="hud-btn min-h-[56px] min-w-[56px] rounded-2xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] flex items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.35)]"
+                  >
+                    <Send className="w-5 h-5" />
+                  </button>
+
+                  <span className="h-8 w-px bg-[var(--hud-border)] mx-1 hidden sm:inline-block" aria-hidden="true" />
+
+                  <button
+                    type="button"
+                    onClick={() => setFocusSheet((prev) => (prev === "vitals" ? null : "vitals"))}
+                    aria-pressed={focusSheet === "vitals"}
+                    aria-label="Machine Vitals"
+                    title="Machine Vitals"
+                    className={`hud-btn min-h-[56px] min-w-[56px] rounded-2xl border flex items-center justify-center transition-colors ${
+                      focusSheet === "vitals"
+                        ? "border-[#2DD4BF] bg-[#2DD4BF]/18 text-[#2DD4BF]"
+                        : "border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                    }`}
+                  >
+                    <HeartPulse className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFocusSheet((prev) => (prev === "vision" ? null : "vision"))}
+                    aria-pressed={focusSheet === "vision"}
+                    aria-label="Alarm Screen Vision"
+                    title="Alarm Screen Vision"
+                    className={`hud-btn min-h-[56px] min-w-[56px] rounded-2xl border flex items-center justify-center transition-colors ${
+                      focusSheet === "vision"
+                        ? "border-[#22D3EE] bg-[#22D3EE]/18 text-[#22D3EE]"
+                        : "border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                    }`}
+                  >
+                    <Eye className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFocusSheet((prev) => (prev === "transcript" ? null : "transcript"))}
+                    aria-pressed={focusSheet === "transcript"}
+                    aria-label="Live Transcript & Grounding"
+                    title="Live Transcript & Grounding"
+                    className={`hud-btn min-h-[56px] min-w-[56px] rounded-2xl border flex items-center justify-center transition-colors ${
+                      focusSheet === "transcript"
+                        ? "border-[#A78BFA] bg-[#A78BFA]/18 text-[#A78BFA]"
+                        : "border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                    }`}
+                  >
+                    <MessageSquare className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFocusSheet((prev) => (prev === "tools" ? null : "tools"))}
+                    aria-pressed={focusSheet === "tools"}
+                    aria-label="Tool Activity Timeline"
+                    title="Tool Activity Timeline"
+                    className={`hud-btn min-h-[56px] min-w-[56px] rounded-2xl border flex items-center justify-center transition-colors ${
+                      focusSheet === "tools"
+                        ? "border-[#22C55E] bg-[#22C55E]/18 text-[#22C55E]"
+                        : "border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                    }`}
+                  >
+                    <Package className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFocusSheet((prev) => (prev === "stage" ? null : "stage"))}
+                    aria-pressed={focusSheet === "stage"}
+                    aria-label="Diagnostic Workflow Stage"
+                    title="Diagnostic Workflow Stage"
+                    className={`hud-btn min-h-[56px] min-w-[56px] rounded-2xl border flex items-center justify-center transition-colors ${
+                      focusSheet === "stage"
+                        ? "border-[#22D3EE] bg-[#22D3EE]/18 text-[#22D3EE]"
+                        : "border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                    }`}
+                  >
+                    <Activity className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* Dashboard Mode: Floating Glassmorphism Context Cards (Parts + Work Orders) */
+              <HoloFloatingCards
+                activeMachine={activeMachine}
+                lotoConfirmed={lotoConfirmed}
+                lotoConfirmedLabel={ui.lotoConfirmedBanner}
+                lotoLockedLabel={ui.lotoLockedBanner}
+                partsLabel={ui.readbackParts}
+                machineLabel={ui.readbackMachine}
+                priorityLabel={ui.readbackPriority}
+                readbackCard={readbackCard}
+                latestPartEvent={latestPartEvent}
+                matchedPart={matchedPart}
+                latestWoEvent={latestWoEvent}
+              />
+            )}
           </div>
         </section>
 
         {/* 1B. MACHINE VITALS MONITOR */}
-        <MachineVitalsCard
-          machineId={activeMachine}
-          machineName={activeMachineMeta.name}
-          bay={activeMachineMeta.bay}
-          triage={triageLevel}
-          alarmLabel={resolvedAlarm ? `ALARM ${resolvedAlarm}` : null}
-          sourceLabel={vitalsSourceLabel}
-          vitals={machineVitals}
-        />
+        <div
+          className={
+            isCallFocus
+              ? focusSheet === "vitals"
+                ? `${sheetOverlayClass} space-y-3`
+                : "hidden"
+              : "area-vitals"
+          }
+        >
+          {isCallFocus && focusSheet === "vitals" && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setFocusSheet(null)}
+                aria-label="Close"
+                className="min-h-[56px] min-w-[56px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          )}
+          <MachineVitalsCard
+            machineId={activeMachine}
+            machineName={activeMachineMeta.name}
+            bay={activeMachineMeta.bay}
+            triage={triageLevel}
+            alarmLabel={resolvedAlarm ? `ALARM ${resolvedAlarm}` : null}
+            sourceLabel={vitalsSourceLabel}
+            vitals={machineVitals}
+          />
+        </div>
 
         {/* 2. STAGE RAIL */}
-        <section className="area-stage hud-panel holo-glass p-4 sm:p-5 space-y-3.5">
+        <section
+          className={
+            isCallFocus
+              ? focusSheet === "stage"
+                ? `${sheetOverlayClass} space-y-3.5`
+                : "hidden"
+              : "area-stage hud-panel holo-glass p-4 sm:p-5 space-y-3.5"
+          }
+        >
+          {isCallFocus && focusSheet === "stage" && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setFocusSheet(null)}
+                aria-label="Close"
+                className="min-h-[56px] min-w-[56px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-mono uppercase tracking-wider text-[var(--hud-text-muted)]">
               Diagnostic Workflow Stage
@@ -2543,9 +2743,27 @@ export const TechnicianCopilot: React.FC<Props> = ({
         </section>
 
         {/* 4. TRANSCRIPT + GROUNDING + DOCKED INPUT */}
-        <section className="area-transcript hud-panel holo-glass p-4 sm:p-5 flex flex-col gap-3.5">
+        <section
+          className={
+            isCallFocus
+              ? focusSheet === "transcript"
+                ? `${sheetOverlayClass} flex flex-col gap-3.5`
+                : "hidden"
+              : "area-transcript hud-panel holo-glass p-4 sm:p-5 flex flex-col gap-3.5"
+          }
+        >
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-base font-bold">Live Transcript & Grounding</h2>
+            {isCallFocus && focusSheet === "transcript" && (
+              <button
+                type="button"
+                onClick={() => setFocusSheet(null)}
+                aria-label="Close"
+                className="min-h-[56px] min-w-[56px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
             <div className="flex items-center gap-2 flex-wrap">
               {rxReport && (
                 <button
@@ -2768,13 +2986,32 @@ export const TechnicianCopilot: React.FC<Props> = ({
           </div>
         </section>
 
-        {/* 5. VISION PANEL ("Alarm Screen Vision") */}
-        <section className="area-vision hud-panel holo-glass p-4 sm:p-5 space-y-3.5">
+        {/* 5. VISION PANEL ("Alarm Screen Vision") — Always mounted so canvas/video refs work in Call Focus 1-tap actions */}
+        <section
+          className={
+            isCallFocus
+              ? focusSheet === "vision"
+                ? `${sheetOverlayClass} space-y-3.5`
+                : "hidden"
+              : "area-vision hud-panel holo-glass p-4 sm:p-5 space-y-3.5"
+          }
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <ScanLine className="w-4 h-4 text-[#22D3EE]" />
               <h2 className="text-base font-bold">Alarm Screen Vision</h2>
             </div>
+
+            {isCallFocus && focusSheet === "vision" && (
+              <button
+                type="button"
+                onClick={() => setFocusSheet(null)}
+                aria-label="Close"
+                className="min-h-[56px] min-w-[56px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
 
             <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl border border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]">
               <button
@@ -2827,30 +3064,6 @@ export const TechnicianCopilot: React.FC<Props> = ({
               </button>
             </div>
           </div>
-
-          <input
-            ref={takePhotoInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (file) void processAndSendPhotoFile(file);
-            }}
-          />
-          <input
-            ref={uploadPhotoInputRef}
-            type="file"
-            accept="image/*,application/pdf,.txt,.md"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (file) void processUploadedFile(file);
-            }}
-          />
 
           {visionMode === "simulator" && (
             <div className="flex flex-wrap gap-2">
@@ -2987,12 +3200,32 @@ export const TechnicianCopilot: React.FC<Props> = ({
         </section>
 
         {/* 6. TOOL ACTIVITY TIMELINE */}
-        <section className="area-tools hud-panel holo-glass p-4 sm:p-5 space-y-3">
-          <div className="flex items-center justify-between">
+        <section
+          className={
+            isCallFocus
+              ? focusSheet === "tools"
+                ? `${sheetOverlayClass} space-y-3`
+                : "hidden"
+              : "area-tools hud-panel holo-glass p-4 sm:p-5 space-y-3"
+          }
+        >
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-bold">Tool Activity Timeline</h2>
-            <span className="text-xs font-mono text-[var(--hud-text-muted)]">
-              {recentTools.length} calls
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono text-[var(--hud-text-muted)]">
+                {recentTools.length} calls
+              </span>
+              {isCallFocus && focusSheet === "tools" && (
+                <button
+                  type="button"
+                  onClick={() => setFocusSheet(null)}
+                  aria-label="Close"
+                  className="min-h-[56px] min-w-[56px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
           </div>
 
           {recentTools.length === 0 ? (
@@ -3048,7 +3281,13 @@ export const TechnicianCopilot: React.FC<Props> = ({
         </section>
 
         {/* 7. LIVE METRICS STRIP */}
-        <section className="area-metrics grid grid-cols-2 gap-3">
+        <section
+          className={
+            isCallFocus
+              ? "hidden"
+              : "area-metrics grid grid-cols-2 gap-3"
+          }
+        >
           <div className="hud-panel holo-glass hud-panel-lift p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-mono text-[var(--hud-text-muted)]">REPLY LATENCY</span>

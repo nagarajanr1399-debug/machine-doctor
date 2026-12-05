@@ -4,8 +4,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { motion } from "motion/react";
-import { Activity, BookOpen, Mic, Moon, MoreHorizontal, Sun } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
+import { Activity, BookOpen, Database, Mic, Moon, MoreHorizontal, Sun } from "lucide-react";
 import { HeartbeatLine } from "./components/HeartbeatLine";
 import { HeaderLanguagePicker } from "./components/LanguagePicker";
 import { ManualsAndTests } from "./components/ManualsAndTests";
@@ -13,13 +13,14 @@ import { OnboardingOverlay } from "./components/OnboardingOverlay";
 import { SupervisorDashboard } from "./components/SupervisorDashboard";
 import { TechnicianCopilot } from "./components/TechnicianCopilot";
 import { ToastContainer } from "./components/ToastContainer";
+import { FlyInTicketPayload, MaintainXFlyIn } from "./components/avatar/MaintainXFlyIn";
 import {
   getLanguageMeta,
   LanguageCode,
   LanguagePreference,
   normalizeLanguagePreference,
 } from "./i18n/languages";
-import { ConnectionStatus, JudgeChecklistState, ToastItem } from "./types";
+import { CmmsStatusResponse, ConnectionStatus, JudgeChecklistState, ToastItem } from "./types";
 
 type ActiveView = "copilot" | "supervisor" | "manuals";
 
@@ -61,8 +62,13 @@ export default function App() {
   const [safetyFlatlineAt, setSafetyFlatlineAt] = useState(0);
   const [liveModel, setLiveModel] = useState("gemini-3.8-live");
   const [startTrigger, setStartTrigger] = useState(0);
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const cmmsPillRef = useRef<HTMLDivElement | null>(null);
+  const [cmmsStatus, setCmmsStatus] = useState<CmmsStatusResponse | null>(null);
+  const [flyTicket, setFlyTicket] = useState<FlyInTicketPayload | null>(null);
+  const [cmmsBounceTick, setCmmsBounceTick] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [judgeState, setJudgeState] = useState<JudgeChecklistState>({
     nativeAudioConnected: false,
@@ -175,6 +181,48 @@ export default function App() {
       })
       .catch(() => undefined);
   }, []);
+
+  const fetchCmmsStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/cmms/status");
+      if (!res.ok) return;
+      const data = (await res.json()) as CmmsStatusResponse;
+      if (data && (data.provider === "mock" || data.provider === "maintainx")) {
+        setCmmsStatus(data);
+      }
+    } catch {
+      // ignore transient poll errors
+    }
+  }, []);
+
+  // Poll /api/cmms/status every 15s
+  useEffect(() => {
+    void fetchCmmsStatus();
+    const id = window.setInterval(() => {
+      void fetchCmmsStatus();
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, [fetchCmmsStatus]);
+
+  const handleWorkOrderCreated = useCallback(
+    (wo: { wo_id: string; machine_id: string; priority: string; cmms_provider?: string }) => {
+      setFlyTicket({
+        key: `${wo.wo_id}_${Date.now()}`,
+        wo_id: wo.wo_id,
+        machine_id: wo.machine_id,
+        priority: wo.priority,
+        cmms_provider: wo.cmms_provider || cmmsStatus?.provider,
+      });
+      void fetchCmmsStatus();
+    },
+    [cmmsStatus?.provider, fetchCmmsStatus]
+  );
+
+  const handleFlyComplete = useCallback(() => {
+    setFlyTicket(null);
+    setCmmsBounceTick((n) => n + 1);
+    void fetchCmmsStatus();
+  }, [fetchCmmsStatus]);
 
   const pushToast = useCallback((toast: Omit<ToastItem, "id">) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -303,7 +351,7 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right: Live Connection Pill + Language Switch + Sunlight Toggle (or Mobile '...' menu) */}
+          {/* Right: Live Connection Pill + MaintainX/CMMS Pill + Language Switch + Sunlight Toggle (or Mobile '...' menu) */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
@@ -316,6 +364,42 @@ export default function App() {
               <span>●</span>
               <span>{connectionLabel}</span>
             </button>
+
+            <motion.div
+              ref={cmmsPillRef}
+              key={`cmms-pill-${cmmsBounceTick}`}
+              initial={false}
+              animate={
+                cmmsBounceTick > 0 && !prefersReducedMotion
+                  ? { scale: [1, 1.24, 0.94, 1.05, 1] }
+                  : { scale: 1 }
+              }
+              transition={{ duration: 0.45 }}
+              aria-label={cmmsStatus?.provider === "maintainx" ? "MaintainX" : "CMMS"}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[11px] font-mono font-semibold whitespace-nowrap ${
+                cmmsStatus?.provider === "maintainx"
+                  ? "border-[#22C55E]/55 bg-[#22C55E]/15 text-[#22C55E]"
+                  : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-muted)]"
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  cmmsStatus?.provider === "maintainx"
+                    ? "bg-[#22C55E] animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.85)]"
+                    : "bg-slate-400"
+                }`}
+              />
+              {cmmsStatus?.provider === "maintainx" ? (
+                <span>MaintainX</span>
+              ) : (
+                <Database className="w-3.5 h-3.5 shrink-0" />
+              )}
+              {(cmmsStatus?.outboxSize ?? 0) > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#F59E0B] text-[#07090D] text-[10px] font-bold tabular-nums">
+                  {cmmsStatus!.outboxSize}
+                </span>
+              )}
+            </motion.div>
 
             {/* 10-Language + Auto Picker Button */}
             <div ref={langPickerRef}>
@@ -419,6 +503,7 @@ export default function App() {
             onConnectionStatusChange={setConnectionStatus}
             onSafetyIntervention={() => setSafetyFlatlineAt(Date.now())}
             onJudgeEvent={setJudgeState}
+            onWorkOrderCreated={handleWorkOrderCreated}
             onToast={pushToast}
           />
         </div>
@@ -475,6 +560,11 @@ export default function App() {
         detectedAutoLang={detectedAutoLang}
         onSelectLanguage={setLanguage}
         onClose={closeOnboarding}
+      />
+      <MaintainXFlyIn
+        ticket={flyTicket}
+        targetRef={cmmsPillRef}
+        onComplete={handleFlyComplete}
       />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

@@ -1,6 +1,6 @@
 import React from "react";
 import { motion } from "motion/react";
-import { ClipboardCheck, Package, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ClipboardCheck, ExternalLink, Package, ShieldAlert, ShieldCheck } from "lucide-react";
 import { ReadbackCardState, SparePartRecord, ToolActionEvent } from "../../types";
 
 interface Props {
@@ -108,8 +108,21 @@ export const HoloFloatingCards: React.FC<Props> = ({
             <div className="text-xs font-semibold text-[var(--hud-text)] truncate">
               {readbackCard.fault_summary || readbackCard.readback}
             </div>
-            <div className="text-[11px] font-mono text-[var(--hud-text-muted)] truncate">
-              {priorityLabel}: {readbackCard.priority || "medium"}
+            <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--hud-text-muted)]">
+              <span className="truncate">
+                {priorityLabel}: {readbackCard.priority || "medium"}
+              </span>
+              {readbackCard.cmms_url && (
+                <a
+                  href={readbackCard.cmms_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[56px] px-2.5 rounded-lg text-[#22C55E] hover:underline inline-flex items-center gap-1 shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>MaintainX</span>
+                </a>
+              )}
             </div>
           </div>
         ) : latestWoEvent ? (

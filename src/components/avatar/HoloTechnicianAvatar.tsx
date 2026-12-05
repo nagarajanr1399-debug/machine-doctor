@@ -24,13 +24,15 @@ export interface HoloOrbLabels {
   retryMic: string;
 }
 
-export type ShieldPulseMode = "none" | "amber" | "red";
+export type ShieldPulseMode = "none" | "amber" | "green" | "red";
 
 interface Props {
   status: ConnectionStatus;
   isThinking: boolean;
   lotoConfirmed: boolean;
   shieldPulse: ShieldPulseMode;
+  lotoShockwaveKey?: number;
+  focusMode?: boolean;
   bargeInMs: number | null;
   micLevelRef: React.MutableRefObject<number>;
   playerRef: React.MutableRefObject<Pcm24kPlayer | null>;
@@ -84,6 +86,8 @@ export const HoloTechnicianAvatar: React.FC<Props> = ({
   isThinking,
   lotoConfirmed,
   shieldPulse,
+  lotoShockwaveKey = 0,
+  focusMode = false,
   bargeInMs,
   micLevelRef,
   playerRef,
@@ -264,18 +268,28 @@ export const HoloTechnicianAvatar: React.FC<Props> = ({
 
   // Automatic fallback to simple orb for reduced-motion or low FPS (<30 FPS for 3s)
   if (prefersReducedMotion || lowFpsFallback) {
+    const fallbackRing =
+      shieldPulse === "red"
+        ? "ring-2 ring-[#EF4444]/80 rounded-3xl p-2"
+        : shieldPulse === "green"
+        ? "ring-2 ring-[#22C55E]/80 rounded-3xl p-2"
+        : shieldPulse === "amber"
+        ? "ring-2 ring-[#F59E0B]/80 rounded-3xl p-2"
+        : "";
     return (
-      <VoiceCoreOrb
-        status={status}
-        bargeInMs={bargeInMs}
-        micLevelRef={micLevelRef}
-        playerRef={playerRef}
-        errorMessage={errorMessage}
-        reconnectLabel={reconnectLabel}
-        labels={labels}
-        onOrbClick={onOrbClick}
-        onRetryMic={onRetryMic}
-      />
+      <div className={fallbackRing}>
+        <VoiceCoreOrb
+          status={status}
+          bargeInMs={bargeInMs}
+          micLevelRef={micLevelRef}
+          playerRef={playerRef}
+          errorMessage={errorMessage}
+          reconnectLabel={reconnectLabel}
+          labels={labels}
+          onOrbClick={onOrbClick}
+          onRetryMic={onRetryMic}
+        />
+      </div>
     );
   }
 
@@ -285,6 +299,8 @@ export const HoloTechnicianAvatar: React.FC<Props> = ({
       ? "#EF4444"
       : shieldPulse === "amber" || status === "text_only"
       ? "#F59E0B"
+      : shieldPulse === "green"
+      ? "#22C55E"
       : status === "speaking"
       ? "#22D3EE"
       : status === "listening"
@@ -297,6 +313,34 @@ export const HoloTechnicianAvatar: React.FC<Props> = ({
       : shieldPulse === "amber"
       ? "#FBBF24"
       : "#22D3EE";
+
+  const shieldStroke =
+    shieldPulse === "red"
+      ? "#EF4444"
+      : shieldPulse === "green"
+      ? "#22C55E"
+      : "#F59E0B";
+
+  const shieldInnerStroke =
+    shieldPulse === "red"
+      ? "#FCA5A5"
+      : shieldPulse === "green"
+      ? "#86EFAC"
+      : "#FDE68A";
+
+  const shieldFill =
+    shieldPulse === "red"
+      ? "rgba(239,68,68,0.08)"
+      : shieldPulse === "green"
+      ? "rgba(34,197,94,0.08)"
+      : "rgba(245,158,11,0.08)";
+
+  const shieldClass =
+    shieldPulse === "red"
+      ? "holo-shield-red"
+      : shieldPulse === "green"
+      ? "holo-shield-green"
+      : "holo-shield-amber";
 
   const statusLabel =
     status === "connecting"
@@ -334,9 +378,11 @@ export const HoloTechnicianAvatar: React.FC<Props> = ({
           type="button"
           onClick={onOrbClick}
           aria-label={statusLabel}
-          className={`relative w-[256px] h-[256px] sm:w-[292px] sm:h-[292px] lg:w-[316px] lg:h-[316px] min-h-[56px] min-w-[56px] rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-[0.97] ${
-            isGlitch ? "animate-orb-glitch" : ""
-          }`}
+          className={`relative min-h-[56px] min-w-[56px] rounded-full flex items-center justify-center cursor-pointer transition-all duration-300 active:scale-[0.97] ${
+            focusMode
+              ? "h-[52vh] min-h-[280px] max-h-[62vh] aspect-square max-w-[88vw]"
+              : "w-[256px] h-[256px] sm:w-[292px] sm:h-[292px] lg:w-[316px] lg:h-[316px]"
+          } ${isGlitch ? "animate-orb-glitch" : ""}`}
         >
           {/* Reactive Ambient Hologram Aura */}
           <div
@@ -445,26 +491,40 @@ export const HoloTechnicianAvatar: React.FC<Props> = ({
               </g>
             )}
 
-            {/* Safety Shield Pulse around avatar (Amber = LOTO not confirmed, Red = Safety/Loop block) */}
-            {shieldPulse !== "none" && (
-              <g
-                className={shieldPulse === "red" ? "holo-shield-red" : "holo-shield-amber"}
+            {/* Single radial shockwave burst when all 3 LOTO steps confirm */}
+            {lotoShockwaveKey > 0 && shieldPulse === "green" && (
+              <circle
+                key={lotoShockwaveKey}
+                cx="160"
+                cy="150"
+                r="98"
+                fill="none"
+                stroke="#22C55E"
+                strokeWidth="3.2"
+                className="holo-shockwave"
                 style={{ transformOrigin: "160px 150px" }}
-              >
+              />
+            )}
+
+            {/* Safety Shield Pulse around avatar (Amber = LOTO locked, Green = LOTO confirmed, Red = Safety/Loop block) */}
+            {shieldPulse !== "none" && (
+              <g className={shieldClass} style={{ transformOrigin: "160px 150px" }}>
                 <path
                   d="M160 18 L272 78 L272 198 L160 282 L48 198 L48 78 Z"
-                  fill={shieldPulse === "red" ? "rgba(239,68,68,0.08)" : "rgba(245,158,11,0.08)"}
-                  stroke={shieldPulse === "red" ? "#EF4444" : "#F59E0B"}
+                  fill={shieldFill}
+                  stroke={shieldStroke}
                   strokeWidth="2.6"
                   strokeLinejoin="round"
+                  className="transition-colors duration-300"
                 />
                 <path
                   d="M160 28 L262 84 L262 192 L160 270 L58 192 L58 84 Z"
                   fill="none"
-                  stroke={shieldPulse === "red" ? "#FCA5A5" : "#FDE68A"}
+                  stroke={shieldInnerStroke}
                   strokeOpacity="0.55"
                   strokeWidth="1.1"
                   strokeDasharray="10 8"
+                  className="transition-colors duration-300"
                 />
               </g>
             )}
@@ -627,6 +687,8 @@ export const HoloTechnicianAvatar: React.FC<Props> = ({
           >
             {shieldPulse === "red" || status === "error" ? (
               <ShieldAlert className="w-5 h-5 text-[#EF4444]" />
+            ) : shieldPulse === "green" || lotoConfirmed ? (
+              <ShieldCheck className="w-5 h-5 text-[#22C55E]" />
             ) : shieldPulse === "amber" ? (
               <Lock className="w-5 h-5 text-[#F59E0B]" />
             ) : status === "connecting" || isThinking ? (
@@ -635,8 +697,6 @@ export const HoloTechnicianAvatar: React.FC<Props> = ({
               <Volume2 className="w-5 h-5 text-[#22D3EE]" />
             ) : status === "text_only" ? (
               <Keyboard className="w-5 h-5 text-[#F59E0B]" />
-            ) : lotoConfirmed ? (
-              <ShieldCheck className="w-5 h-5 text-[#22C55E]" />
             ) : (
               <Mic className="w-5 h-5 text-[#22D3EE]" />
             )}

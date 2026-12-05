@@ -49,6 +49,16 @@ export interface WorkOrderRecord {
   created_at: string;
   technician?: string;
   loto_confirmed: boolean;
+  cmms_provider?: string;
+  cmms_id?: string;
+  cmms_url?: string;
+  cmms_sync?: "synced" | "queued" | "local";
+}
+
+export interface CmmsStatusResponse {
+  provider: "mock" | "maintainx";
+  outboxSize: number;
+  byOp?: Record<string, { count: number; p50Ms: number; p95Ms: number; fallbacks: number; errors: number }>;
 }
 
 export interface SparePartRecord {
@@ -180,5 +190,9 @@ export interface ReadbackCardState {
   changedFields?: string[];
   wo_id?: string;
   debrief_id?: string;
+  cmms_provider?: string;
+  cmms_id?: string;
+  cmms_url?: string;
+  cmms_sync?: "synced" | "queued" | "local";
 }
 

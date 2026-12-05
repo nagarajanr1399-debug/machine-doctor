@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   Lightbulb,
   RefreshCw,
@@ -998,11 +999,24 @@ export const SupervisorDashboard: React.FC<Props> = ({ judgeState, onToast }) =>
                         </span>
                       </div>
                       <p className="text-[var(--hud-text-secondary)] leading-relaxed">{wo.fault_summary}</p>
-                      <div className="flex items-center justify-between font-mono text-[11px] text-[var(--hud-text-muted)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--hud-text-muted)]">
                         <span>Parts: {wo.parts_needed.length > 0 ? wo.parts_needed.join(", ") : "None"}</span>
-                        <span className={wo.loto_confirmed ? "text-[#22C55E] font-semibold" : "text-[#F59E0B]"}>
-                          {wo.loto_confirmed ? "LOTO ✓" : "Notification"}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          {wo.cmms_url && (
+                            <a
+                              href={wo.cmms_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[56px] px-3 py-1.5 rounded-xl border border-[#22C55E]/50 bg-[#22C55E]/12 text-[#22C55E] font-semibold inline-flex items-center gap-1.5 hover:bg-[#22C55E]/22 transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                              <span>MaintainX</span>
+                            </a>
+                          )}
+                          <span className={wo.loto_confirmed ? "text-[#22C55E] font-semibold" : "text-[#F59E0B]"}>
+                            {wo.loto_confirmed ? "LOTO ✓" : "Notification"}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   ))}
