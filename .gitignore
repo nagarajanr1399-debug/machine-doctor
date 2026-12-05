@@ -1,12 +1,15 @@
 node_modules/
 build/
 dist/
+dist-bench/
 coverage/
 .DS_Store
 *.log
+.env
+.env.local
 .env*
 !.env.example
 .cache/
 data/runtime/
-dist-bench/
 .aistudio/
+public/assets/aistudio/

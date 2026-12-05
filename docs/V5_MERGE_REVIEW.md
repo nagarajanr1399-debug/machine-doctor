@@ -81,7 +81,7 @@ All V4 multilingual features are **protected by LANGUAGE LOCK** and will remain 
 7. **48 kHz Audio Graph for RNNoise (`src/lib/micChain.ts` & `public/pcm-capture-worklet.js`):**
    - Creating `new AudioContext({ sampleRate: 48000 })` can fail or ignore the requested rate on some mobile browsers/headsets (hence V5's `RNNoise N/A` fallback). When active or bypassed, `micChain.ts` + `pcm-capture-worklet.js` must still deliver 16 kHz PCM16 buffers (`{ pcmBuffer, rms }`) and preserve `micLevelRef` (driving `VoiceCoreOrb`) and the client VAD `speech_end` timer in `TechnicianCopilot.tsx`, while routing `FactoryNoiseBed` through the mic capture graph (not just `ctx.destination`) so A4/A5/A6 hold true.
 8. **Secrets Handling (`MAINTAINX_API_KEY` & `CMMS_PROVIDER`):**
-   - `MAINTAINX_API_KEY` must be read **only** from `process.env` on the server (`server/config.ts` / `server/cmms/maintainx.ts`). Never print, log via `server/log.ts`, include in `/api/cmms/status` or browser payloads, hardcode in fixtures/tests, or put values in `.env.example` or `README.md`. Always redact to `"***"` in error messages, and verify `"eyJhbGci"` appears nowhere in the repository. If MaintainX returns `401`/`403`, fall back to `mock` once and report `"CMMS: mock (auth failed)"` without retry loops.
+   - `MAINTAINX_API_KEY` must be read **only** from `process.env` on the server (`server/config.ts` / `server/cmms/maintainx.ts`). Never print, log via `server/log.ts`, include in `/api/cmms/status` or browser payloads, hardcode in fixtures/tests, or put values in `.env.example` or `README.md`. Always redact to `"***"` in error messages, and verify no JWT bearer prefix or hardcoded token appears anywhere in the repository. If MaintainX returns `401`/`403`, fall back to `mock` once and report `"CMMS: mock (auth failed)"` without retry loops.
 
 ---
 
@@ -103,7 +103,7 @@ All V4 multilingual features are **protected by LANGUAGE LOCK** and will remain 
 ### C. New Language Regression Tests (Added for Merge Sign-off)
 - `UI_STRINGS` parity test across all 10 `LanguageCode` keys (`ta`, `ta-en`, `en`, `hi`, `hi-en`, `te`, `bn`, `ml`, `kn`, `or`), verifying every newly added RNNoise / Factory-noise / CMMS UI key exists and is non-empty in all 10 modes.
 - `LiveBridgeSession` / `detectUnicodeLanguage` test verifying `auto` mode emits `language_detected` for Indic scripts (`te`, `hi`, `ta`, `bn`, `ml`, `kn`, `or`) while still writing English CMMS payloads (`machine_id`, `fault_summary`, `parts_needed`, `priority`) to `server/cmms/*`.
-- Secret leak grep check: zero matches for `"eyJhbGci"` or hardcoded API tokens across `src/`, `server/`, `tests/`, `docs/`, and `.env.example`.
+- Secret leak grep check: zero matches for hardcoded JWT bearer tokens or API keys across `src/`, `server/`, `tests/`, `docs/`, and `.env.example`.
 
 ### D. Venket's Acceptance Items (`A1–A15` from `AI_STUDIO_HANDOFF_t_a9ee1084.md`)
 - **A1** `npm run lint && npm test && npm run build`: 0 TypeScript/lint errors, all tests green (~47+ plus new language parity tests), RNNoise WASM + worklet bundled.
