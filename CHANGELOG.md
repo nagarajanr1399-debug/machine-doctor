@@ -12,7 +12,7 @@
   - Created shared 10-mode language registry (`src/i18n/languages.ts`), multilingual safety/confirmation lexicons (`server/intents.ts`), and full UI string translations (`src/i18n/strings.ts`) with on-demand Google Fonts Noto Sans loading.
   - Added Unicode script auto-detection (`Auto` mode) emitting `"Detected: <Language>"`, `speechConfig.languageCode` BCP-47 wiring with fallback, concise system prompt + per-language context cards, English-translated manual queries/CMMS records, Supervisor session language column, and dynamic Judge View detected-languages checklist.
 - **Part C — Document & Manual Upload**:
-  - Added `POST /api/documents/analyze` using `TEXT_MODEL` (`gemini-4-hydrogen`) for PDF/TXT/MD uploads up to 15 MB, transcript document bubbles, and live `[DOCUMENT]` turn injection.
+  - Added `POST /api/documents/analyze` using `TEXT_MODEL` (`gemini-3.8-flash`) for PDF/TXT/MD uploads up to 15 MB, transcript document bubbles, and live `[DOCUMENT]` turn injection.
   - Added Knowledge Lab `"Add manual"` upload (`POST /api/manuals/upload`) with `[[PAGE n]]` extraction (max 30 pages), embedding indexing, and `data/runtime/uploaded_chunks.json` persistence.
 - **Part D — "Machine Vitals" Theme**:
   - Added full-width **Heartbeat ECG Line** under the top bar (idle/listening/speaking speeds + 600 ms red flatline on safety intervention).

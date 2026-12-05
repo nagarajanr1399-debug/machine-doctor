@@ -3,7 +3,7 @@
 1. **Runtime Stack**: Built with **Node.js 22 + TypeScript + Express + `ws` + React/Vite + Tailwind CSS v4** (matching the AI Studio full-stack applet environment) instead of Python 3.12 + FastAPI + vanilla HTML/JS.
 2. **Gemini Backend & Model IDs**:
    - **Live Audio & Vision (`LIVE_MODEL`)**: `gemini-3.8-live` via Gemini API `v1beta` (or Vertex AI when `USE_VERTEX=true`).
-   - **Document Analysis & Manual Extraction (`TEXT_MODEL`)**: `gemini-4-hydrogen` (override via `TEXT_MODEL` env var).
+   - **Document Analysis & Manual Extraction (`TEXT_MODEL`)**: `gemini-3.8-flash` (override via `TEXT_MODEL` env var).
    - **Embeddings (`EMBED_MODEL`)**: `gemini-embedding-2`.
 3. **Language Coverage & Beta Status**:
    - Supports 10 language modes (`ta`, `ta-en`, `en`, `hi`, `hi-en`, `te`, `bn`, `ml`, `kn`, `or`) + `Auto` mode based on Google's official Gemini Live API language list.

@@ -1,4 +1,4 @@
-import { FunctionResponseScheduling, LiveServerMessage, Modality, Session } from "@google/genai";
+import { LiveServerMessage, Modality, Session } from "@google/genai";
 import { WebSocket } from "ws";
 import {
   detectUnicodeLanguage,
@@ -147,6 +147,11 @@ export class LiveBridgeSession {
     try {
       const ai = getLiveGenAI();
       const useLangCode = includeSpeechLang && this.language !== "auto" && !this.hasTriedLangFallback;
+      let resolveSetup!: () => void;
+      const setupPromise = new Promise<void>((resolve) => {
+        resolveSetup = resolve;
+      });
+
       const connectPromise = ai.live.connect({
         model: CONFIG.liveModel,
         config: this.buildLiveConfig(this.resumptionHandle, useLangCode),
@@ -156,6 +161,9 @@ export class LiveBridgeSession {
           },
           onmessage: (msg: LiveServerMessage) => {
             this.receivedFirstServerMessage = true;
+            if (msg.setupComplete) {
+              resolveSetup();
+            }
             void this.handleGeminiMessage(msg);
           },
           onerror: (err: unknown) => {
@@ -169,6 +177,7 @@ export class LiveBridgeSession {
             this.sendToClient({ type: "error", message: errMsg });
           },
           onclose: () => {
+            resolveSetup();
             if (this.isClosing || this.isReconnecting) return;
             if (useLangCode && !this.hasTriedLangFallback && !this.receivedFirstServerMessage) {
               this.hasTriedLangFallback = true;
@@ -186,6 +195,12 @@ export class LiveBridgeSession {
       });
 
       this.session = await Promise.race([connectPromise, timeoutPromise]);
+
+      // Wait briefly for setupComplete before injecting initial context cards
+      await Promise.race([
+        setupPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+      ]);
 
       if (!this.isClosing) {
         this.injectLanguageCard(this.language);
@@ -595,8 +610,8 @@ export class LiveBridgeSession {
         this.pendingPhotoTurn = false;
         this.lastUserSpeechEndAt = null;
         this.speechEndSource = null;
+        this.sendToClient({ type: "turn_complete" });
       }
-      this.sendToClient({ type: "turn_complete" });
     }
 
     // Tool calls
@@ -607,10 +622,6 @@ export class LiveBridgeSession {
         this.processTranscriptForGuard(this.inputTranscriptBuffer.trim());
       }
 
-      const nonBlockingTools = new Set([
-        "search_machine_manuals",
-        "check_spare_parts_inventory",
-      ]);
       const functionResponses = [];
       for (const fc of functionCalls) {
         const name = fc.name || "";
@@ -665,9 +676,6 @@ export class LiveBridgeSession {
           id: fc.id,
           name,
           response: result,
-          ...(nonBlockingTools.has(name)
-            ? { scheduling: FunctionResponseScheduling.WHEN_IDLE }
-            : {}),
         });
       }
 

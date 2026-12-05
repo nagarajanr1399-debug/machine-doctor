@@ -3,7 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 export const CONFIG = {
   port: Number(process.env.PORT || "3000") || 3000,
   liveModel: process.env.LIVE_MODEL || "gemini-3.8-live",
-  textModel: process.env.TEXT_MODEL || "gemini-4-hydrogen",
+  textModel: process.env.TEXT_MODEL || "gemini-3.8-flash",
   embedModel: process.env.EMBED_MODEL || "gemini-embedding-2",
   voiceName: process.env.VOICE_NAME || "Zephyr",
   usdInr: Number(process.env.USD_INR || "88") || 88,
