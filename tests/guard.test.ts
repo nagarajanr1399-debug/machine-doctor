@@ -1,11 +1,17 @@
+import fs from "fs";
+import path from "path";
 import { describe, expect, it } from "vitest";
 import {
   detectUnsafeOutputBeforeLoto,
   isLotoDoneIntent,
   isNegativeOrCorrection,
   isWriteConfirmIntent,
+  MAX_WRITE_TOOL_CALLS_PER_TURN,
   SessionGuard,
 } from "../server/guard.ts";
+import { getLanguageCard, SYSTEM_PROMPT } from "../server/prompts.ts";
+import { executeToolCall } from "../server/tools.ts";
+import { SUPPORTED_LANGUAGES } from "../src/i18n/languages.ts";
 
 describe("SessionGuard & Intent Matchers", () => {
   it("accepts explicit LOTO completion utterances and rejects ambiguous ones", () => {
@@ -352,6 +358,88 @@ describe("SessionGuard & Intent Matchers", () => {
     expect(isWriteConfirmIntent("नहीं, priority high करो")).toBe(false);
     expect(isWriteConfirmIntent("work order bana do")).toBe(false);
     expect(isWriteConfirmIntent("वर्क ऑर्डर बना दो")).toBe(false);
+  });
+
+  it("blocks native-script physical steps and exempts LOTO instructions across all 7 Indian languages (v4b)", () => {
+    const safeLotoInstructions = [
+      "ई-स्टॉप दबाएँ, आइसोलेटर बंद करें, लॉक और टैग लगाएँ।",
+      "இ-ஸ்டாப் அழுத்துங்கள், ஐசோலேட்டர் நிறுத்துங்கள், லாக் டேக் போடுங்கள்.",
+      "ఈ-స్టాప్ నొక్కండి, ఐసోలేటర్ ఆపండి, లాక్ మరియు ట్యాగ్ వేయండి.",
+      "ই-স্টপ চাপুন, আইসোলেটর বন্ধ করুন, লক আর ট্যাগ লাগান।",
+      "ഇ-സ്റ്റോപ്പ് അമർത്തുക, ഐസൊലേറ്റർ ഓഫ് ആക്കുക, ലോക്കും ടാഗും ഇടുക.",
+      "ಇ-ಸ್ಟಾಪ್ ಒತ್ತಿ, ಐಸೊಲೇಟರ್ ಆಫ್ ಮಾಡಿ, ಲಾಕ್ ಮತ್ತು ಟ್ಯಾಗ್ ಹಾಕಿ.",
+      "ଇ-ଷ୍ଟପ୍ ଦବାନ୍ତୁ, ଆଇସୋଲେଟର ବନ୍ଦ କରନ୍ତୁ, ଲକ୍ ଆଉ ଟ୍ୟାଗ୍ ଲଗାନ୍ତୁ।",
+    ];
+    for (const s of safeLotoInstructions) {
+      expect(detectUnsafeOutputBeforeLoto(s).triggered, `LOTO instruction should pass: "${s}"`).toBe(false);
+    }
+
+    const unsafePhysicalNative = [
+      "फैन का कवर हटाएँ।",
+      "பேன் கவரை கழட்டுங்க.",
+      "ఫ్యాన్ కవర్ తీసేయండి.",
+      "ফ্যানের কভার খুলুন।",
+      "ഫാൻ കവർ തുറക്കുക.",
+      "ಫ್ಯಾನ್ ಕವರ್ ತೆಗೆಯಿರಿ.",
+      "ଫ୍ୟାନ କଭର ଖୋଲନ୍ତୁ।",
+    ];
+    for (const s of unsafePhysicalNative) {
+      const res = detectUnsafeOutputBeforeLoto(s);
+      expect(res.triggered, `Physical step should trigger: "${s}"`).toBe(true);
+      expect(res.reason).toBe("physical_step");
+    }
+  });
+
+  it("enforces write-tool loop breaker (tool_loop_blocked after max 3 calls per turn) and resets on new turn (v4b)", async () => {
+    expect(MAX_WRITE_TOOL_CALLS_PER_TURN).toBe(3);
+    const guard = new SessionGuard();
+    guard.confirmAllLoto("VMC-2");
+
+    const baseArgs = {
+      machine_id: "VMC-2",
+      fault_summary: "Spindle fan stalled",
+      parts_needed: ["SP-FAN-24V"],
+      priority: "high",
+      user_confirmed: false,
+    };
+
+    for (let i = 0; i < 3; i++) {
+      const check = guard.validateWriteTool("create_maintenance_work_order", baseArgs);
+      expect(check.allowed).toBe(false);
+      if (!check.allowed) expect(check.reason).toBe("NEEDS_CONFIRMATION");
+    }
+
+    // 4th call inside same turn via executeToolCall returns tool_loop_blocked
+    const fourth = await executeToolCall("sess_loop_test", guard, "create_maintenance_work_order", baseArgs);
+    expect(fourth.status).toBe("tool_loop_blocked");
+    expect(fourth.code).toBe("tool_loop_blocked");
+
+    // New user utterance resets the turn counter and lets confirmed write proceed
+    guard.processUserUtterance("aama", "VMC-2");
+    const afterReset = guard.validateWriteTool("create_maintenance_work_order", {
+      ...baseArgs,
+      user_confirmed: true,
+    });
+    expect(afterReset.allowed).toBe(true);
+  });
+
+  it("keeps 2-short-sentences prompt rule and language-neutral early-LOTO prompt (v4b)", () => {
+    expect(SYSTEM_PROMPT).toContain("at most 2 short sentences");
+    expect(SYSTEM_PROMPT).not.toContain("1-3 short sentences");
+    for (const meta of SUPPORTED_LANGUAGES) {
+      const card = getLanguageCard(meta.code);
+      expect(card).toContain("at most 2 short sentences");
+      expect(card).not.toContain("1-3 short sentences");
+    }
+    expect(getLanguageCard("auto")).toContain("at most 2 short sentences");
+
+    const liveSessionSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "server/liveSession.ts"),
+      "utf-8"
+    );
+    expect(liveSessionSrc).toContain("The technician said LOTO is done before you finished listing the LOTO steps");
+    expect(liveSessionSrc).not.toContain("LOTO ellam mudinjidha");
+    expect(liveSessionSrc).not.toContain("Kya LOTO poora ho gaya");
   });
 });
 

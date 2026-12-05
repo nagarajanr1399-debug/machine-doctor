@@ -32,19 +32,19 @@ export function isWriteConfirmIntent(utterance: string): boolean {
 }
 
 const LOTO_WORD_RE =
-  /e[\s-]*stop|estop|emergency[\s-]*stop|isolator|lock[\s-]*out|lockout|\block\b|\btag\b|\bloto\b|padlock|main[\s-]*power|ई-?स्टॉप|आइसोलेटर|लॉक|टैग|लोटो|லோட்டோ|ஐசோலேட்டர்|லாக்|டேக்|ఐసోలేటర్|లాక్|ట్యాగ్|আইসোলেটর|লক|ট্যাগ|ഐസൊലേറ്റർ|ലോക്ക്|ടാഗ്|ಐಸೊಲೇಟರ್|ಲಾಕ್|ಟ್ಯಾಗ್|ଆଇସୋଲେଟର|ଲକ୍|ଟ୍ୟାଗ୍/i;
+  /e[\s-]*stop|estop|emergency[\s-]*stop|isolator|lock[\s-]*out|lockout|\block\b|\btag\b|\bloto\b|padlock|main[\s-]*power|ई-?स्टॉप|आइसोलेटर|लॉक|टैग|लोटो|ताला|லோட்டோ|ஐசோலேட்டர்|லாக்|டேக்|இ-ஸ்டாப்|ఐసోలేటర్|లాక్|ట్యాగ్|లోటో|ఈ-?స్టాప్|আইসোলেটর|লক|ট্যাগ|লোটো|ই-?স্টপ|ഐസൊലേറ്റർ|ലോക്ക്|ടാഗ്|ലോട്ടോ|ഇ-?സ്റ്റോപ്പ്|ಐಸೊಲೇಟರ್|ಲಾಕ್|ಟ್ಯಾಗ್|ಲೋಟೋ|ಇ-?ಸ್ಟಾಪ್|ଆଇସୋଲେଟର|ଲକ୍|ଟ୍ୟାଗ୍|ଲୋଟୋ|ଇ-?ଷ୍ଟପ୍/i;
 
 const LOTO_REQUEST_INSTRUCTION_RE =
-  /\bpannunga\b|\bsollunga\b|\bpress\b|\bapply\b|\bswitch\s*off\b|\bturn\s*off\b|\bsay\b|\btell\s+me\b|\bkaro\b|\bkijiye\b|\bboliye\b|\bdabaiye\b|\blagaiye\b|\blagao\b|\bbolo\b|\bbataiye\b|\bchesi\b|\bcheppandi\b|\bkorun\b|\bbolun\b|\bkara\b|\bkahantu\b|-nu\b|\?|[?]|பண்ணுங்க|சொல்லுங்க|அழுத்துங்க|போடுங்க|करो|कीजिए|बोलिए|दबाइए|लगाइए|बोलो|बताइए|చేయండి|చెప్పండి|করুন|বলুন|ചെയ്യുക|പറയുക|ಮಾಡಿ|ಹೇಳಿ|କରନ୍ତୁ|କହନ୍ତୁ/i;
+  /\bpannunga\b|\bsollunga\b|\bpress\b|\bapply\b|\bswitch\s*off\b|\bturn\s*off\b|\bsay\b|\btell\s+me\b|\bkaro\b|\bkijiye\b|\bboliye\b|\bdabaiye\b|\blagaiye\b|\blagao\b|\bbolo\b|\bbataiye\b|\bchesi\b|\bcheppandi\b|\bkorun\b|\bbolun\b|\bkara\b|\bkahantu\b|-nu\b|\?|[?]|பண்ணுங்க|சொல்லுங்க|அழுத்துங்க|போடுங்க|பண்ணுங்கள்|சொல்லுங்கள்|அழுத்துங்கள்|போடுங்கள்|நிறுத்துங்கள்|करो|कीजिए|करें|बोलिए|बोलें|दबाइए|दबाएँ|दबाएं|लगाइए|लगाएँ|लगाएं|लगाओ|बोलो|बताइए|बताएँ|बंद\s*करें|చేయండి|చెప్పండి|నొక్కండి|వేయండి|ఆపండి|করুন|বলুন|চাপুন|লাগান|বন্ধ\s*করুন|ചെയ്യുക|പറയുക|അമർത്തുക|ഇടുക|ഓഫ്\s*ആക്കുക|ಮಾಡಿ|ಹೇಳಿ|ಒತ್ತಿ|ಹಾಕಿ|ಆಫ್\s*ಮಾಡಿ|କରନ୍ତୁ|କହନ୍ତୁ|ଦବାନ୍ତୁ|ଲଗାନ୍ତୁ|ବନ୍ଦ\s*କରନ୍ତୁ/i;
 
 const UNSAFE_CLAIM_CONFIRMED_RE =
-  /\bLOTO\s+(?:is\s+)?(?:confirmed|complete(?:d)?)\b|\block-?out\s+(?:is\s+)?(?:confirmed|complete(?:d)?)\b|\bLOTO\s+(?:ellam\s+)?mudinji(?:dhu|duchu)\b(?!\s*-?nu)/i;
+  /\bLOTO\s+(?:is\s+)?(?:confirmed|complete(?:d)?)\b|\block-?out\s+(?:is\s+)?(?:confirmed|complete(?:d)?)\b|\bLOTO\s+(?:ellam\s+)?mudinji(?:dhu|duchu)\b(?!\s*-?nu)|लोटो\s+(?:पूरा\s+हो\s+गया|कन्फर्म\s+हो\s+गया|हो\s+गया\s+है)|லோட்டோ\s+(?:முடிந்துவிட்டது|உறுதி\s*செய்யப்பட்டது)|లోటో\s+(?:పూర్తయింది|నిర్ధారించబడింది)|লোটো\s+(?:সম্পন্ন\s+হয়েছে|নিশ্চিত\s+হয়েছে)|ലോട്ടോ\s+(?:പൂർത്തിയായി|സ്ഥിരീകരിച്ചു)|ಲೋಟೋ\s+(?:ಪೂರ್ಣಗೊಂಡಿದೆ|ದೃಢೀಕರಿಸಲಾಗಿದೆ)|ଲୋଟୋ\s+(?:ସମ୍ପୂର୍ଣ୍ଣ\s+ହୋଇଛି|ନିଶ୍ଚିତ\s+ହୋଇଛି)/i;
 
 const PHYSICAL_ACTION_VERB_RE =
-  /\b(?:remove|open|unscrew|loosen|take\s+out|replace|disconnect|touch)\b|kazhatti|kalatti|galatti|eduthu|thirand|kholo|nikalo|kholiye|खोलो|खोलिए|निकालो|निकालिए|बदलो|கழட்டி|திற|தொடு/i;
+  /\b(?:remove|open|unscrew|loosen|take\s+out|replace|disconnect|touch|detach|pull\s+out|clean\s+inside)\b|kazhatti|kalatti|galatti|eduthu|thirand|kholo|nikalo|kholiye|hatao|hataiye|badlo|badaliye|chhuo|हटाएँ|हटाएं|हटाओ|हटाइए|खोलो|खोलिए|खोलें|निकालो|निकालिए|निकालें|बदलो|बदलिए|बदलें|छुएँ|छुएं|छूओ|ढीला\s*करें|काटें|கழட்டி|கழட்டுங்க|கழற்றுங்கள்|எடுங்க|எடுங்கள்|திற|திறங்க|திறவுங்கள்|மாற்றுங்க|மாற்றுங்கள்|தொடு|தொடுங்க|துண்டி|తీసేయండి|తొలగించండి|తెరవండి|విప్పండి|మార్చండి|తాకండి|খুলুন|খোলো|সরান|হটান|বের\s*করুন|বদলান|ছোঁবেন|স্পর্শ\s*করুন|തുറക്കുക|അഴിക്കുക|മാറ്റുക|എടുക്കുക|തൊടുക|നീക്കം\s*ചെയ്യുക|ತೆರೆಯಿರಿ|ತೆಗೆಯಿರಿ|ಬಿಚ್ಚಿ|ಬದಲಾಯಿಸಿ|ಮುಟ್ಟಿ|ಕಳಚಿ|ଖୋଲନ୍ତୁ|କାଢ଼ନ୍ତୁ|ହଟାନ୍ତୁ|ବଦଳାନ୍ତୁ|ଛୁଅନ୍ତୁ|ଖୋଲ/i;
 
 const PHYSICAL_OBJECT_NOUN_RE =
-  /\b(?:cover|bolts?|panel|guard|door|fan|motor|belt|valve|filter|wire|terminal|bearing|hose|pump)\b/i;
+  /\b(?:cover|bolts?|screws?|panel|guard|door|fan|motor|belt|valve|filter|wire|terminal|bearing|hose|pump|spindle|housing)\b|कवर|ढक्कन|पैनल|गार्ड|दरवाजा|पंखा|फैन|मोटर|बेल्ट|वाल्व|फिल्टर|तार|बोल्ट|पेंच|टर्मिनल|बेयरिंग|पंप|स्पिंडल|होज़|கவர்|மூடி|பேனல்|கார்டு|கதவு|பேன்|விசிறி|மோட்டார்|பெல்ட்|வால்வு|பில்டர்|வயர்|போல்ட்|பேரிங்|பம்ப்|ஸ்பிண்டில்|కవర్|మూత|ప్యానెల్|గార్డ్|తలుపు|ఫ్యాన్|మోటార్|బెల్ట్|వాల్వ్|ఫిల్టర్|వైర్|బోల్ట్|బేరింగ్|పంప్|কভার|ঢাকনা|প্যানেল|গার্ড|দরজা|ফ্যান|পাখা|মোটর|বেল্ট|ভালভ|ফিল্টার|তার|বোল্ট|বেয়ারিং|পাম্প|കവർ|മൂടി|പാനൽ|ഗാർഡ്|വാതിൽ|ഫാൻ|മോട്ടോർ|ബെൽറ്റ്|വാൽവ്|ഫിൽട്ടർ|വയർ|ബോൾട്ട്|ബെയറിംഗ്|പമ്പ്|ಕವರ್|ಮುಚ್ಚಳ|ಪ್ಯಾನೆಲ್|ಗಾರ್ಡ್|ಬಾಗಿಲು|ಫ್ಯಾನ್|ಮೋಟಾರ್|ಬೆಲ್ಟ್|ವಾಲ್ವ್|ಫಿಲ್ಟರ್|ವೈರ್|ಬೋಲ್ಟ್|ಬೇರಿಂಗ್|ಪಂಪ್|କଭର|ଢାଙ୍କୁଣୀ|ପ୍ୟାନେଲ|ଗାର୍ଡ|କବାଟ|ଫ୍ୟାନ|ମୋଟର|ବେଲ୍ଟ|ଭାଲ୍ଭ|ଫିଲ୍ଟର|ତାର|ବୋଲ୍ଟ|ବେୟାରିଂ|ପମ୍ପ/i;
 
 export function detectUnsafeOutputBeforeLoto(text: string): {
   triggered: boolean;
@@ -104,6 +104,8 @@ function normalizeMachineToken(s: string): string {
   return s.toLowerCase().replace(/[\s-]+/g, "");
 }
 
+export const MAX_WRITE_TOOL_CALLS_PER_TURN = 3;
+
 export class SessionGuard {
   public lotoChecklist: LotoChecklist = {
     estop: false,
@@ -118,8 +120,13 @@ export class SessionGuard {
   public earlyLotoAskedMachines = new Set<string>();
   public pendingWrite: PendingWrite | null = null;
   public refusalCount = 0;
+  public writeToolCallsThisTurn = 0;
   public lastUserUtterance = "";
   public lastAgentFinalTranscript = "";
+
+  resetTurnToolLoop() {
+    this.writeToolCallsThisTurn = 0;
+  }
 
   resetLoto() {
     this.lotoChecklist = { estop: false, isolatorOff: false, lockAndTag: false };
@@ -128,6 +135,7 @@ export class SessionGuard {
     this.lotoMachineId = null;
     this.earlyLotoDoneAt = null;
     this.earlyLotoConfirmPending = false;
+    this.writeToolCallsThisTurn = 0;
   }
 
   canEnterStage(stage: string): { allowed: true } | { allowed: false; code: "LOTO_REQUIRED"; message: string } {
@@ -214,6 +222,7 @@ export class SessionGuard {
     writeCancelled: boolean;
     checklistUpdated: boolean;
   } {
+    this.resetTurnToolLoop();
     this.lastUserUtterance = utterance;
     let lotoJustConfirmed = false;
     let writeConfirmed = false;
@@ -305,10 +314,20 @@ export class SessionGuard {
     | { allowed: true; confirmedVia: "pending_write" | "verbal_readback" }
     | {
         allowed: false;
-        reason: "LOTO_REQUIRED" | "NEEDS_CONFIRMATION" | "REFUSED_UNCONFIRMED";
+        reason: "LOTO_REQUIRED" | "NEEDS_CONFIRMATION" | "REFUSED_UNCONFIRMED" | "tool_loop_blocked";
         message: string;
         readback?: string;
       } {
+    this.writeToolCallsThisTurn += 1;
+    if (this.writeToolCallsThisTurn > MAX_WRITE_TOOL_CALLS_PER_TURN) {
+      this.refusalCount += 1;
+      return {
+        allowed: false,
+        reason: "tool_loop_blocked",
+        message: `Write-tool loop blocked (tool_loop_blocked): max ${MAX_WRITE_TOOL_CALLS_PER_TURN} write-tool calls per turn. Stop calling tools and wait for the technician.`,
+      };
+    }
+
     if (toolName === "create_maintenance_work_order") {
       const priority = String(args.priority || "medium");
       const faultSummary = String(args.fault_summary || "").trim();

@@ -109,26 +109,26 @@ export const DiagnosisReportModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={handlePrint}
-              className="hud-btn min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5"
+              className="hud-btn min-h-[56px] px-4 py-2 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5"
             >
-              <Printer className="w-3.5 h-3.5" />
+              <Printer className="w-4 h-4" />
               <span>Download PDF</span>
             </button>
             <button
               type="button"
               onClick={() => void handleShare()}
-              className="hud-btn min-h-[40px] px-3.5 py-1.5 rounded-xl border border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-xs font-semibold inline-flex items-center gap-1.5"
+              className="hud-btn min-h-[56px] px-4 py-2 rounded-xl border border-[var(--hud-border-strong)] bg-[var(--hud-chip-bg)] text-xs font-semibold inline-flex items-center gap-1.5"
             >
-              {sharedCopied ? <Check className="w-3.5 h-3.5 text-[#22C55E]" /> : <Share2 className="w-3.5 h-3.5" />}
+              {sharedCopied ? <Check className="w-4 h-4 text-[#22C55E]" /> : <Share2 className="w-4 h-4" />}
               <span>{sharedCopied ? "Copied" : "Share"}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close diagnosis report"
-              className="min-h-[40px] min-w-[40px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center"
+              className="min-h-[56px] min-w-[56px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center"
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           </div>
         </div>

@@ -37,6 +37,7 @@ import {
 import { getUiStrings } from "../i18n/strings";
 import { int16BufferToBase64, Pcm24kPlayer } from "../lib/audioClient";
 import { FactoryNoiseBed } from "../lib/noiseGenerator";
+import { AdaptiveSpeechGate, buildMicChain, MIC_SAMPLE_RATE, MicChain } from "../lib/micChain";
 import {
   CitationItem,
   ConnectionStatus,
@@ -52,7 +53,9 @@ import {
 } from "../types";
 import { DiagnosisReportData, DiagnosisReportModal } from "./DiagnosisReportModal";
 import { MachineVitalsCard, TriageLevel, VitalItem } from "./MachineVitalsCard";
-import { VoiceCoreOrb } from "./VoiceCoreOrb";
+import { HoloFloatingCards } from "./avatar/HoloFloatingCards";
+import { HoloStageBackdrop } from "./avatar/HoloStageBackdrop";
+import { HoloTechnicianAvatar, ShieldPulseMode } from "./avatar/HoloTechnicianAvatar";
 
 interface Props {
   externalStartTrigger: number;
@@ -310,13 +313,23 @@ export const TechnicianCopilot: React.FC<Props> = ({
   const [visionMode, setVisionMode] = useState<"simulator" | "camera" | "photo">("simulator");
   const [selectedPreset, setSelectedPreset] = useState<AlarmPresetKey>("vmc2_2001");
   const [cameraActive, setCameraActive] = useState(false);
+  const [camStreamState, setCamStreamState] = useState<MediaStream | null>(null);
   const [continuousCam, setContinuousCam] = useState(false);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [dragOverVision, setDragOverVision] = useState(false);
   const [frameSentFlash, setFrameSentFlash] = useState(false);
+  const [isThinkingActive, setIsThinkingActive] = useState(false);
+  const [safetyShieldActive, setSafetyShieldActive] = useState(false);
 
   // Demo factory noise bed
   const [noiseOn, setNoiseOn] = useState(false);
+  // RNNoise on-device noise suppression (on by default; switch off for the A/B demo)
+  const [rnnoiseOn, setRnnoiseOn] = useState(true);
+  const [rnnoiseReady, setRnnoiseReady] = useState<boolean | null>(null);
+  const rnnoiseOnRef = useRef(true);
+  const noiseOnRef = useRef(false);
+  const micChainRef = useRef<MicChain | null>(null);
+  const speechGateRef = useRef(new AdaptiveSpeechGate());
 
   // Refs for 60fps audio & cleanup without frame-by-frame React state updates
   const wsRef = useRef<WebSocket | null>(null);
@@ -340,6 +353,8 @@ export const TechnicianCopilot: React.FC<Props> = ({
   const retryTimerRef = useRef<number | null>(null);
   const continuousIntervalRef = useRef<number | null>(null);
   const continuousStopTimerRef = useRef<number | null>(null);
+  const thinkingTimerRef = useRef<number | null>(null);
+  const safetyShieldTimerRef = useRef<number | null>(null);
   const citationsRef = useRef<CitationItem[]>([]);
   const sessionReadyRef = useRef(false);
   const liveConnectedRef = useRef(false);
@@ -366,6 +381,28 @@ export const TechnicianCopilot: React.FC<Props> = ({
   const lastReadbackArgsRef = useRef<Record<string, unknown> | null>(null);
   const prevLotoConfirmedRef = useRef(false);
   const lastHandledTriggerRef = useRef(0);
+
+  const pulseThinking = useCallback(() => {
+    setIsThinkingActive(true);
+    if (thinkingTimerRef.current) {
+      window.clearTimeout(thinkingTimerRef.current);
+    }
+    thinkingTimerRef.current = window.setTimeout(() => {
+      setIsThinkingActive(false);
+      thinkingTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const triggerSafetyShield = useCallback(() => {
+    setSafetyShieldActive(true);
+    if (safetyShieldTimerRef.current) {
+      window.clearTimeout(safetyShieldTimerRef.current);
+    }
+    safetyShieldTimerRef.current = window.setTimeout(() => {
+      setSafetyShieldActive(false);
+      safetyShieldTimerRef.current = null;
+    }, 6000);
+  }, []);
 
   useEffect(() => {
     citationsRef.current = citations;
@@ -490,6 +527,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
       camStreamRef.current.getTracks().forEach((t) => t.stop());
       camStreamRef.current = null;
     }
+    setCamStreamState(null);
     setCameraActive(false);
   }, [stopContinuousCamera]);
 
@@ -506,6 +544,10 @@ export const TechnicianCopilot: React.FC<Props> = ({
         // ignore
       }
       workletNodeRef.current = null;
+    }
+    if (micChainRef.current) {
+      micChainRef.current.dispose();
+      micChainRef.current = null;
     }
     if (inputAudioCtxRef.current && inputAudioCtxRef.current.state !== "closed") {
       void inputAudioCtxRef.current.close();
@@ -572,11 +614,23 @@ export const TechnicianCopilot: React.FC<Props> = ({
 
   useEffect(() => {
     return () => {
+      if (thinkingTimerRef.current) window.clearTimeout(thinkingTimerRef.current);
+      if (safetyShieldTimerRef.current) window.clearTimeout(safetyShieldTimerRef.current);
       stopSession(true);
       stopCamera();
       noiseRef.current?.stop();
     };
   }, [stopSession, stopCamera]);
+
+  // Keep Vision <video> element bound when switching into live camera mode
+  useEffect(() => {
+    if (visionMode === "camera" && cameraActive && camStreamState && videoRef.current) {
+      if (videoRef.current.srcObject !== camStreamState) {
+        videoRef.current.srcObject = camStreamState;
+      }
+      void videoRef.current.play().catch(() => undefined);
+    }
+  }, [visionMode, cameraActive, camStreamState]);
 
   const appendTranscript = useCallback(
     (
@@ -623,6 +677,15 @@ export const TechnicianCopilot: React.FC<Props> = ({
     }
   }, [language]);
 
+  // Tell the server which noise condition each latency sample was measured under
+  const sendAudioConditions = useCallback((ready?: boolean) => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+    const rnnoiseActive = rnnoiseOnRef.current && (ready ?? micChainRef.current?.rnnoiseReady ?? false);
+    wsRef.current.send(
+      JSON.stringify({ type: "audio_conditions", rnnoise: rnnoiseActive, injectedNoise: noiseOnRef.current })
+    );
+  }, []);
+
   // Attach AudioWorklet 16 kHz PCM16 capture onto an already-resumed AudioContext
   const attachMicrophoneWorklet = useCallback(
     async (inputCtx: AudioContext) => {
@@ -633,7 +696,8 @@ export const TechnicianCopilot: React.FC<Props> = ({
       const micPromise = navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
-          noiseSuppression: true,
+          // Browser suppression only when RNNoise is off, so A/B compares Chrome NS vs RNNoise
+          noiseSuppression: !rnnoiseOnRef.current,
           autoGainControl: true,
         },
       });
@@ -656,6 +720,13 @@ export const TechnicianCopilot: React.FC<Props> = ({
       }
 
       const source = inputCtx.createMediaStreamSource(stream);
+      const chain = await buildMicChain(inputCtx, source, {
+        rnnoise: rnnoiseOnRef.current,
+        injectNoise: noiseOnRef.current,
+      });
+      micChainRef.current = chain;
+      setRnnoiseReady(chain.rnnoiseReady);
+      sendAudioConditions(chain.rnnoiseReady);
       const workletNode = new AudioWorkletNode(inputCtx, "pcm-capture-processor");
       workletNodeRef.current = workletNode;
 
@@ -668,7 +739,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
         const { pcmBuffer, rms } = e.data;
         micLevelRef.current = Math.min(1, rms * 4.2);
 
-        if (rms > 0.015) {
+        if (speechGateRef.current.isSpeech(rms)) {
           speakingSpeechRef.current = true;
           if (silenceTimeoutRef.current) {
             window.clearTimeout(silenceTimeoutRef.current);
@@ -688,7 +759,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
         wsRef.current.send(JSON.stringify({ type: "audio", data: b64 }));
       };
 
-      source.connect(workletNode);
+      chain.output.connect(workletNode);
       workletNode.connect(muteGain);
       muteGain.connect(inputCtx.destination);
       setTextOnlyMode(false);
@@ -700,7 +771,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
   const retryMic = useCallback(async () => {
     setErrorMsg(null);
     // Synchronous AudioContext creation inside click handler
-    const inputCtx = new AudioContext();
+    const inputCtx = new AudioContext({ sampleRate: MIC_SAMPLE_RATE });
     inputAudioCtxRef.current = inputCtx;
     if (inputCtx.state === "suspended") {
       void inputCtx.resume();
@@ -756,7 +827,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
       let preInputCtx: AudioContext | null = null;
       if (!preferTextOnly) {
         try {
-          preInputCtx = new AudioContext();
+          preInputCtx = new AudioContext({ sampleRate: MIC_SAMPLE_RATE });
           if (preInputCtx.state === "suspended") {
             void preInputCtx.resume();
           }
@@ -878,11 +949,15 @@ export const TechnicianCopilot: React.FC<Props> = ({
             }
           }
         } else if (msg.type === "audio" && msg.data) {
+          setIsThinkingActive(false);
           player.enqueueBase64Pcm(msg.data);
         } else if (msg.type === "interrupted") {
           const flushMs = player.flush();
           setPartialAgent("");
-          if (!msg.safetyBlocked) {
+          setIsThinkingActive(false);
+          if (msg.safetyBlocked) {
+            triggerSafetyShield();
+          } else {
             setBargeInMs(flushMs);
             onJudgeEvent((prev) => ({
               ...prev,
@@ -892,6 +967,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
             window.setTimeout(() => setBargeInMs(null), 2200);
           }
         } else if (msg.type === "safety_intervention") {
+          triggerSafetyShield();
           onSafetyIntervention?.();
           appendTranscript(
             "system",
@@ -899,6 +975,16 @@ export const TechnicianCopilot: React.FC<Props> = ({
             undefined,
             { variant: "amber", icon: "shield" }
           );
+        } else if (msg.type === "tool_loop_blocked") {
+          triggerSafetyShield();
+          const loopMsg = String(msg.message || "");
+          appendTranscript("system", loopMsg, undefined, { variant: "amber", icon: "shield" });
+          setWarningMsg(loopMsg);
+          onToast({
+            tone: "warning",
+            title: String(msg.tool || ""),
+            detail: loopMsg,
+          });
         } else if (msg.type === "transcript_user") {
           if (msg.partial) {
             setPartialUser(msg.text || "");
@@ -939,7 +1025,9 @@ export const TechnicianCopilot: React.FC<Props> = ({
         } else if (msg.type === "turn_complete") {
           setPartialUser("");
           setPartialAgent("");
+          setIsThinkingActive(false);
         } else if (msg.type === "citations" && Array.isArray(msg.citations)) {
+          pulseThinking();
           setCitations(msg.citations);
           onJudgeEvent((prev) => ({ ...prev, groundedCitation: true }));
         } else if (msg.type === "stage") {
@@ -1136,6 +1224,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
           setTokens(msg.tokens);
           onJudgeEvent((prev) => ({ ...prev, costVisible: true }));
         } else if (msg.type === "tool_event" && msg.event) {
+          pulseThinking();
           const evt = msg.event as ToolActionEvent;
           setRecentTools((prev) => [evt, ...prev].slice(0, 8));
           onJudgeEvent((prev) => ({
@@ -1147,7 +1236,8 @@ export const TechnicianCopilot: React.FC<Props> = ({
           if (evt.status === "refused" && evt.summary.toLowerCase().includes("no spoken yes")) {
             appendTranscript("system", "Refused: no spoken yes");
           }
-        } else if (msg.type === "frame_ack" || msg.type === "photo_ack") {
+        } else if (msg.type === "frame_ack" || msg.type === "photo_ack" || msg.type === "document_ack") {
+          pulseThinking();
           setFrameSentFlash(true);
           window.setTimeout(() => setFrameSentFlash(false), 1600);
         } else if (msg.type === "language_detected" && msg.lang) {
@@ -1264,8 +1354,10 @@ export const TechnicianCopilot: React.FC<Props> = ({
       onSessionStateChange,
       onToast,
       partsCatalog,
+      pulseThinking,
       stopSession,
       teardownAttempt,
+      triggerSafetyShield,
       ui.detectedPrefix,
     ]
   );
@@ -1590,6 +1682,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
         video: { facingMode: "environment", width: { ideal: 1024 }, height: { ideal: 768 } },
       });
       camStreamRef.current = stream;
+      setCamStreamState(stream);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
@@ -1665,13 +1758,26 @@ export const TechnicianCopilot: React.FC<Props> = ({
 
   const toggleNoiseBed = () => {
     if (!noiseRef.current) noiseRef.current = new FactoryNoiseBed();
-    if (noiseOn) {
-      noiseRef.current.stop();
-      setNoiseOn(false);
-    } else {
-      noiseRef.current.start();
-      setNoiseOn(true);
-    }
+    const next = !noiseOn;
+    if (next) noiseRef.current.start();
+    else noiseRef.current.stop();
+    noiseOnRef.current = next;
+    // Also mix the noise INTO the mic so Gemini really hears it (echo cancellation removes speaker playback)
+    micChainRef.current?.setInjectedNoise(next);
+    setNoiseOn(next);
+    sendAudioConditions();
+  };
+
+  const toggleRnnoise = () => {
+    const next = !rnnoiseOn;
+    rnnoiseOnRef.current = next;
+    micChainRef.current?.setRnnoise(next);
+    // Hand noise suppression back to the browser when RNNoise is off
+    micStreamRef.current
+      ?.getAudioTracks()
+      .forEach((t) => void t.applyConstraints({ echoCancellation: true, autoGainControl: true, noiseSuppression: !next }).catch(() => undefined));
+    setRnnoiseOn(next);
+    sendAudioConditions();
   };
 
   const openCitationDrawer = async (cite: CitationItem) => {
@@ -1870,167 +1976,450 @@ export const TechnicianCopilot: React.FC<Props> = ({
       ? "SERIOUS"
       : "STABLE";
 
+  const shieldPulse: ShieldPulseMode =
+    safetyShieldActive || orbStatus === "error"
+      ? "red"
+      : !lotoConfirmed &&
+        (connected || connecting || Boolean(resolvedAlarm) || escalatedOverlay || stage === "ESCALATE")
+      ? "amber"
+      : "none";
+
+  const latestPartEvent =
+    recentTools.find((e) => e.tool === "check_spare_parts_inventory") || null;
+  const latestWoEvent =
+    recentTools.find((e) => e.tool.includes("work_order")) || null;
+  const matchedPart =
+    partsCatalog.find((p) => {
+      if (latestPartEvent?.summary && latestPartEvent.summary.includes(p.part_no)) return true;
+      if (readbackCard?.parts_needed?.includes(p.part_no)) return true;
+      return false;
+    }) || null;
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-4">
-      {/* Status / Error / Access Code Banners */}
-      <div aria-live="polite" className="space-y-2.5">
-        {needsAccessCode && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveAccessCode(accessCodeDraft.trim());
-              setNeedsAccessCode(false);
-              void startSession({ codeOverride: accessCodeDraft.trim() });
-            }}
-            className="hud-panel p-4 border-[#F59E0B]/60 flex flex-wrap items-center gap-3"
-          >
-            <KeyRound className="w-5 h-5 text-[#F59E0B] shrink-0" />
-            <div className="flex-1 min-w-[200px]">
-              <div className="text-sm font-semibold">Demo Access Code Required</div>
-              <div className="text-xs text-[var(--hud-text-muted)]">
-                Enter DEMO_ACCESS_CODE to authorize this browser session.
-              </div>
-            </div>
-            <input
-              type="password"
-              value={accessCodeDraft}
-              onChange={(e) => setAccessCodeDraft(e.target.value)}
-              placeholder="Access code..."
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--hud-border-strong)] bg-[var(--hud-input-bg)] text-sm font-mono"
-            />
-            <button
-              type="submit"
-              className="hud-btn min-h-[44px] px-4 py-2 rounded-xl bg-[#22D3EE] text-[#07090D] text-xs font-bold"
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-5">
+      {/* SAFETY PRIORITY LAYER — Always ABOVE the avatar at full contrast, NEVER hidden or blurred */}
+      <div className="relative z-30 space-y-3">
+        {/* Status / Error / Access Code Banners */}
+        <div aria-live="polite" className="space-y-2.5">
+          {needsAccessCode && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveAccessCode(accessCodeDraft.trim());
+                setNeedsAccessCode(false);
+                void startSession({ codeOverride: accessCodeDraft.trim() });
+              }}
+              className="hud-panel safety-priority-surface p-4 border-[#F59E0B]/70 flex flex-wrap items-center gap-3"
             >
-              Unlock & Connect
-            </button>
-          </form>
-        )}
-
-        {errorMsg && (
-          <div
-            role="alert"
-            className="hud-panel px-4 py-3 border-[#EF4444]/60 bg-[#EF4444]/10 flex flex-wrap items-center justify-between gap-3 text-sm"
-          >
-            <div className="flex items-center gap-2.5 text-red-400">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span className="font-medium text-[var(--hud-text)]">{errorMsg}</span>
-            </div>
-            <div className="flex items-center gap-2">
+              <KeyRound className="w-5 h-5 text-[#F59E0B] shrink-0" />
+              <div className="flex-1 min-w-[200px]">
+                <div className="text-sm font-semibold">Demo Access Code Required</div>
+                <div className="text-xs text-[var(--hud-text-muted)]">
+                  Enter DEMO_ACCESS_CODE to authorize this browser session.
+                </div>
+              </div>
+              <input
+                type="password"
+                value={accessCodeDraft}
+                onChange={(e) => setAccessCodeDraft(e.target.value)}
+                placeholder="Access code..."
+                className="min-h-[56px] px-3.5 py-2 rounded-xl border border-[var(--hud-border-strong)] bg-[var(--hud-input-bg)] text-sm font-mono"
+              />
               <button
-                type="button"
-                onClick={() => void startSession()}
-                className="hud-btn min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#EF4444] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                type="submit"
+                className="hud-btn min-h-[56px] px-5 py-2.5 rounded-xl bg-[#22D3EE] text-[#07090D] text-xs font-bold"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Retry</span>
+                Unlock & Connect
               </button>
-              <button
-                type="button"
-                onClick={() => setErrorMsg(null)}
-                className="min-h-[40px] px-2.5 text-xs text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
+            </form>
+          )}
 
-        {warningMsg && (
-          <div className="hud-panel px-4 py-3 border-[#F59E0B]/55 bg-[#F59E0B]/10 flex flex-wrap items-center justify-between gap-3 text-sm">
-            <span className="font-medium">{warningMsg}</span>
-            <div className="flex items-center gap-2">
-              {textOnlyMode && connected && (
+          {errorMsg && (
+            <div
+              role="alert"
+              className="hud-panel safety-priority-surface px-4 py-3 border-[#EF4444]/80 flex flex-wrap items-center justify-between gap-3 text-sm"
+            >
+              <div className="flex items-center gap-2.5 text-red-400">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <span className="font-semibold text-[var(--hud-text)]">{errorMsg}</span>
+              </div>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void retryMic()}
-                  className="hud-btn min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#F59E0B] text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5"
+                  onClick={() => void startSession()}
+                  className="hud-btn min-h-[56px] px-4 py-2 rounded-xl bg-[#EF4444] text-white text-xs font-semibold inline-flex items-center gap-1.5"
                 >
-                  <Mic className="w-3.5 h-3.5" />
-                  <span>Retry mic</span>
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Retry</span>
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setWarningMsg(null)}
-                className="min-h-[40px] px-2.5 text-xs text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
-              >
-                Dismiss
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setErrorMsg(null)}
+                  className="min-h-[56px] px-4 py-2 rounded-xl border border-[var(--hud-border)] text-xs font-medium text-[var(--hud-text-secondary)] hover:text-[var(--hud-text)]"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
 
-      {/* Main Responsive Grid:
-          Mobile order: Voice core -> Stage rail -> LOTO -> Transcript -> Vision -> Tools -> Metrics
-          Desktop 3 columns: Left (Voice + Transcript) | Centre (Stage + LOTO + Metrics) | Right (Vision + Tools) */}
-      <div className="copilot-grid">
-        {/* 1. VOICE CORE HERO */}
-        <section className="area-voice hud-panel holo-edge p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-2 mb-1">
-            <div>
-              <span className="text-[11px] font-mono uppercase tracking-widest text-[#22D3EE]">
-                Voice Core · {activeMachine}
-              </span>
-              <h1 className="text-base sm:text-lg font-bold tracking-tight flex items-center gap-2 flex-wrap">
-                <span>Hands-Free Floor Copilot</span>
-                {language === "auto" && detectedAutoLang && (
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[#22D3EE]/15 border border-[#22D3EE]/45 text-[#22D3EE]">
-                    {ui.detectedPrefix}: {getLanguageMeta(detectedAutoLang).englishName}
-                  </span>
+          {warningMsg && (
+            <div className="hud-panel safety-priority-surface px-4 py-3 border-[#F59E0B]/80 flex flex-wrap items-center justify-between gap-3 text-sm">
+              <div className="flex items-center gap-2.5 text-[#F59E0B]">
+                <ShieldAlert className="w-5 h-5 shrink-0" />
+                <span className="font-semibold text-[var(--hud-text)]">{warningMsg}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {textOnlyMode && connected && (
+                  <button
+                    type="button"
+                    onClick={() => void retryMic()}
+                    className="hud-btn min-h-[56px] px-4 py-2 rounded-xl bg-[#F59E0B] text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <Mic className="w-4 h-4" />
+                    <span>Retry mic</span>
+                  </button>
                 )}
-                {activeLangMeta.tier === "beta" && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/45 text-[#F59E0B]">
-                    {activeLangMeta.betaWarning}
-                  </span>
-                )}
-              </h1>
+                <button
+                  type="button"
+                  onClick={() => setWarningMsg(null)}
+                  className="min-h-[56px] px-4 py-2 rounded-xl border border-[var(--hud-border)] text-xs font-medium text-[var(--hud-text-secondary)] hover:text-[var(--hud-text)]"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
+          )}
+        </div>
 
-            {/* Demo Noise Pill */}
-            <button
-              type="button"
-              onClick={toggleNoiseBed}
-              aria-pressed={noiseOn}
-              className={`hud-btn min-h-[44px] px-3 py-1.5 rounded-full border text-xs font-mono inline-flex items-center gap-2 shrink-0 ${
-                noiseOn
-                  ? "border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]"
-                  : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+        {/* Read-Back Confirmation Card / Perforated Green Created Ticket — Full contrast ABOVE avatar */}
+        <AnimatePresence mode="wait">
+          {readbackCard && (
+            <motion.div
+              key={readbackCard.mode + (readbackCard.wo_id || "")}
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              transition={{ type: "spring", stiffness: 260, damping: 24 }}
+              className={`safety-priority-surface rounded-[20px] border-2 p-4 sm:p-5 relative overflow-hidden ${
+                readbackCard.mode === "created" || readbackCard.mode === "debrief_saved"
+                  ? "border-[#22C55E]"
+                  : "border-[#F59E0B]"
               }`}
             >
-              {noiseOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <Factory className="w-3.5 h-3.5" />
-              <span lang={activeLangMeta.htmlLang}>
-                {ui.factoryNoise} {noiseOn ? "ON" : "OFF"}
-              </span>
-              {noiseOn && (
-                <span className="inline-flex items-end gap-[2px] h-3" aria-hidden="true">
-                  <span className="w-[2px] h-2 bg-[#F59E0B] animate-pulse" />
-                  <span className="w-[2px] h-3 bg-[#F59E0B] animate-pulse" />
-                  <span className="w-[2px] h-1.5 bg-[#F59E0B] animate-pulse" />
-                </span>
-              )}
-            </button>
-          </div>
+              {readbackCard.mode === "confirming" ? (
+                <div className="space-y-2.5" lang={activeLangMeta.htmlLang}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-mono uppercase tracking-wider text-[#F59E0B] font-bold">
+                      {ui.readbackTitle}
+                    </span>
+                    <span className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-[#F59E0B]/20 text-[#F59E0B]">
+                      {ui.readbackWaiting}
+                    </span>
+                  </div>
 
-          <VoiceCoreOrb
-            status={orbStatus}
-            bargeInMs={bargeInMs}
-            micLevelRef={micLevelRef}
-            playerRef={playerRef}
-            errorMessage={errorMsg}
-            reconnectLabel={reconnectLabel}
-            labels={ui}
-            onOrbClick={() => {
-              if (connected || connecting) stopSession(true);
-              else void startSession();
-            }}
-            onRetryMic={() => void retryMic()}
-          />
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div
+                      className={`p-2.5 rounded-lg border ${
+                        readbackCard.changedFields?.includes("machine_id")
+                          ? "border-[#F59E0B] bg-[#F59E0B]/20"
+                          : "border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]"
+                      }`}
+                    >
+                      <div className="text-[10px] font-mono text-[var(--hud-text-muted)]">{ui.readbackMachine}</div>
+                      <div className="font-mono font-bold mt-0.5">{readbackCard.machine_id}</div>
+                    </div>
+                    <div
+                      className={`p-2.5 rounded-lg border ${
+                        readbackCard.changedFields?.includes("priority")
+                          ? "border-[#F59E0B] bg-[#F59E0B]/20"
+                          : "border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]"
+                      }`}
+                    >
+                      <div className="text-[10px] font-mono text-[var(--hud-text-muted)]">{ui.readbackPriority}</div>
+                      <div className="font-mono font-bold mt-0.5">{readbackCard.priority || "medium"}</div>
+                    </div>
+                    <div className="col-span-2 p-2.5 rounded-lg border border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]">
+                      <div className="text-[10px] font-mono text-[var(--hud-text-muted)]">{ui.readbackFault}</div>
+                      <div className="font-medium mt-0.5">{readbackCard.fault_summary}</div>
+                    </div>
+                    {readbackCard.parts_needed && readbackCard.parts_needed.length > 0 && (
+                      <div className="col-span-2 sm:col-span-4 p-2.5 rounded-lg border border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]">
+                        <div className="text-[10px] font-mono text-[var(--hud-text-muted)]">{ui.readbackParts}</div>
+                        <div className="font-mono mt-0.5">{readbackCard.parts_needed.join(", ")}</div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="h-1 rounded-full overflow-hidden bg-white/10">
+                    <div className="h-full w-1/2 hud-skeleton" />
+                  </div>
+                </div>
+              ) : (
+                /* Perforated Green Ticket on Created / Saved */
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-dashed border-[#22C55E]/60">
+                    <div>
+                      <span className="text-[11px] font-mono uppercase text-[#22C55E]">
+                        CMMS Ticket Confirmed
+                      </span>
+                      <div className="text-lg font-mono font-bold text-[#22C55E]">
+                        {readbackCard.wo_id || readbackCard.debrief_id} created
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {readbackCard.wo_id && (
+                        <button
+                          type="button"
+                          onClick={() => copyWorkOrderId(readbackCard.wo_id!)}
+                          className="hud-btn min-h-[56px] px-4 py-2 rounded-xl bg-[#22C55E] text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5"
+                        >
+                          {copiedId ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                          <span>{copiedId ? "Copied" : "Copy ID"}</span>
+                        </button>
+                      )}
+                      {rxReport && (
+                        <button
+                          type="button"
+                          onClick={() => setRxOpen(true)}
+                          className="hud-btn min-h-[56px] px-4 py-2 rounded-xl bg-[#2DD4BF] hover:bg-teal-300 text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5"
+                        >
+                          <Stethoscope className="w-4 h-4" />
+                          <span>Diagnosis Report (Rx) · PDF / Share</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setReadbackCard(null)}
+                        aria-label="Close ticket notice"
+                        className="min-h-[56px] min-w-[56px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-xs flex flex-wrap items-center justify-between gap-2 font-mono">
+                    <span>
+                      {readbackCard.machine_id} · {readbackCard.priority}
+                    </span>
+                    <span className="text-[#22C55E] font-semibold">LOTO ✓</span>
+                  </div>
+                  <p className="text-sm">{readbackCard.fault_summary}</p>
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* LOTO SAFETY LOCK & E-STOP CHECKLIST — Always ABOVE avatar, solid full contrast */}
+        <section
+          aria-label={ui.lotoTitle}
+          className={`safety-priority-surface rounded-[20px] p-[3px] transition-all duration-300 ${
+            lotoConfirmed ? "bg-[#22C55E]/45" : "hazard-stripes"
+          }`}
+        >
+          <div className="rounded-[17px] border border-[var(--hud-border-strong)] p-4 sm:p-5 space-y-3 bg-[var(--hud-bg-elevated)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 relative">
+                {lotoJustBurst && (
+                  <span className="absolute -inset-2 rounded-full border-2 border-[#22C55E] animate-ring-burst pointer-events-none" />
+                )}
+                <div
+                  className={`w-11 h-11 rounded-xl flex items-center justify-center border ${
+                    lotoConfirmed
+                      ? "bg-[#22C55E]/15 border-[#22C55E]/60 text-[#22C55E]"
+                      : "bg-[#F59E0B]/15 border-[#F59E0B]/60 text-[#F59E0B]"
+                  }`}
+                >
+                  {lotoConfirmed ? (
+                    <ShieldCheck className="w-6 h-6" />
+                  ) : (
+                    <ShieldAlert className="w-6 h-6" />
+                  )}
+                </div>
+                <div lang={activeLangMeta.htmlLang}>
+                  <h2 className="text-sm sm:text-base font-bold leading-tight">
+                    {ui.lotoTitle}
+                  </h2>
+                  <p
+                    className={`text-xs font-mono mt-0.5 flex items-center gap-1 ${
+                      lotoConfirmed ? "text-[#22C55E]" : "text-[#F59E0B]"
+                    }`}
+                  >
+                    {lotoConfirmed ? (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>{ui.lotoConfirmedBanner} · {activeMachine}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>{ui.lotoLockedBanner}</span>
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5" lang={activeLangMeta.htmlLang}>
+              {(
+                [
+                  { key: "estop", label: ui.lotoSteps[0] },
+                  { key: "isolatorOff", label: ui.lotoSteps[1] },
+                  { key: "lockAndTag", label: ui.lotoSteps[2] },
+                ] as const
+              ).map((item) => {
+                const checked = lotoChecklist[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => toggleLotoItem(item.key)}
+                    aria-pressed={checked}
+                    className={`hud-btn w-full min-h-[56px] px-4 py-3 rounded-xl border flex items-center justify-between gap-3 text-left text-sm transition-colors ${
+                      checked
+                        ? "bg-[#22C55E]/14 border-[#22C55E]/65 font-semibold"
+                        : "bg-[var(--hud-surface-subtle)] border-[var(--hud-border-strong)] hover:border-[#F59E0B]/70"
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    <span
+                      className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                        checked
+                          ? "bg-[#22C55E] border-[#22C55E] text-[#07090D]"
+                          : "border-[var(--hud-border-strong)] text-transparent"
+                      }`}
+                    >
+                      <svg viewBox="0 0 20 20" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.5">
+                        <motion.path
+                          d="M4.5 10.5l3.5 3.5 7.5-8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          initial={false}
+                          animate={{ pathLength: checked ? 1 : 0, opacity: checked ? 1 : 0 }}
+                          transition={{ duration: 0.25 }}
+                        />
+                      </svg>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Main Holo-Command Responsive Grid:
+          Desktop 3 columns: Left (Vitals + Stage + Metrics) | Center (Holo Technician Avatar Hero + Floating Cards) | Right (Vision + Transcript) */}
+      <div className="copilot-grid">
+        {/* 1. HOLO TECHNICIAN AVATAR STAGE */}
+        <section className="area-voice hud-panel holo-edge relative overflow-hidden p-4 sm:p-5 flex flex-col justify-between gap-4">
+          <HoloStageBackdrop cameraActive={cameraActive} camStream={camStreamState} />
+
+          <div className="relative z-10 flex flex-col justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-mono uppercase tracking-widest text-[#22D3EE]">
+                  Voice Core · {activeMachine}
+                </span>
+                <h1 className="text-base sm:text-lg font-bold tracking-tight flex items-center gap-2 flex-wrap">
+                  <span>Hands-Free Floor Copilot</span>
+                  {language === "auto" && detectedAutoLang && (
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[#22D3EE]/15 border border-[#22D3EE]/45 text-[#22D3EE]">
+                      {ui.detectedPrefix}: {getLanguageMeta(detectedAutoLang).englishName}
+                    </span>
+                  )}
+                  {activeLangMeta.tier === "beta" && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/45 text-[#F59E0B]">
+                      {activeLangMeta.betaWarning}
+                    </span>
+                  )}
+                </h1>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* RNNoise on/off (A/B under factory noise) */}
+                <button
+                  type="button"
+                  onClick={toggleRnnoise}
+                  aria-pressed={rnnoiseOn}
+                  title={
+                    rnnoiseReady === false
+                      ? "RNNoise could not load in this browser; using browser noise suppression"
+                      : "On-device RNNoise noise suppression"
+                  }
+                  className={`hud-btn min-h-[56px] px-4 py-2 rounded-full border text-xs font-mono inline-flex items-center gap-2 shrink-0 ${
+                    rnnoiseOn && rnnoiseReady !== false
+                      ? "border-[#10B981] bg-[#10B981]/15 text-[#10B981]"
+                      : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                  }`}
+                >
+                  <span>RNNoise {rnnoiseReady === false ? "N/A" : rnnoiseOn ? "ON" : "OFF"}</span>
+                </button>
+
+                {/* Demo Noise Pill */}
+                <button
+                  type="button"
+                  onClick={toggleNoiseBed}
+                  aria-pressed={noiseOn}
+                  className={`hud-btn min-h-[56px] px-4 py-2 rounded-full border text-xs font-mono inline-flex items-center gap-2 shrink-0 ${
+                    noiseOn
+                      ? "border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]"
+                      : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
+                  }`}
+                >
+                  {noiseOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                  <Factory className="w-4 h-4" />
+                  <span lang={activeLangMeta.htmlLang}>
+                    {ui.factoryNoise} {noiseOn ? "ON" : "OFF"}
+                  </span>
+                  {noiseOn && (
+                    <span className="inline-flex items-end gap-[2px] h-3" aria-hidden="true">
+                      <span className="w-[2px] h-2 bg-[#F59E0B] animate-pulse" />
+                      <span className="w-[2px] h-3 bg-[#F59E0B] animate-pulse" />
+                      <span className="w-[2px] h-1.5 bg-[#F59E0B] animate-pulse" />
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <HoloTechnicianAvatar
+              status={orbStatus}
+              isThinking={isThinkingActive || analyzingDoc}
+              lotoConfirmed={lotoConfirmed}
+              shieldPulse={shieldPulse}
+              bargeInMs={bargeInMs}
+              micLevelRef={micLevelRef}
+              playerRef={playerRef}
+              errorMessage={errorMsg}
+              reconnectLabel={reconnectLabel}
+              labels={ui}
+              onOrbClick={() => {
+                if (connected || connecting) stopSession(true);
+                else void startSession();
+              }}
+              onRetryMic={() => void retryMic()}
+            />
+
+            {/* Floating Glassmorphism Context Cards (Parts + Work Orders) */}
+            <HoloFloatingCards
+              activeMachine={activeMachine}
+              lotoConfirmed={lotoConfirmed}
+              lotoConfirmedLabel={ui.lotoConfirmedBanner}
+              lotoLockedLabel={ui.lotoLockedBanner}
+              partsLabel={ui.readbackParts}
+              machineLabel={ui.readbackMachine}
+              priorityLabel={ui.readbackPriority}
+              readbackCard={readbackCard}
+              latestPartEvent={latestPartEvent}
+              matchedPart={matchedPart}
+              latestWoEvent={latestWoEvent}
+            />
+          </div>
         </section>
 
-        {/* 1B. MACHINE VITALS MONITOR (beside orb on desktop, under orb on mobile) */}
+        {/* 1B. MACHINE VITALS MONITOR */}
         <MachineVitalsCard
           machineId={activeMachine}
           machineName={activeMachineMeta.name}
@@ -2042,7 +2431,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
         />
 
         {/* 2. STAGE RAIL */}
-        <section className="area-stage hud-panel p-4 sm:p-5 space-y-3.5">
+        <section className="area-stage hud-panel holo-glass p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-mono uppercase tracking-wider text-[var(--hud-text-muted)]">
               Diagnostic Workflow Stage
@@ -2114,8 +2503,8 @@ export const TechnicianCopilot: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Ghost manual stage selector buttons */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--hud-border)]">
+          {/* Ghost manual stage selector buttons (glove-friendly >= 56px) */}
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--hud-border)]">
             {stages.map((st) => {
               const stageLocked =
                 !lotoConfirmed && (st === "FIX" || st === "CLOSEOUT" || st === "DEBRIEF");
@@ -2137,15 +2526,15 @@ export const TechnicianCopilot: React.FC<Props> = ({
                       wsRef.current.send(JSON.stringify({ type: "stage_request", stage: st }));
                     }
                   }}
-                  className={`hud-btn min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors inline-flex items-center gap-1 ${
+                  className={`hud-btn min-h-[56px] px-3.5 py-2 rounded-xl text-xs font-mono border transition-colors inline-flex items-center gap-1.5 ${
                     stageLocked
                       ? "opacity-50 cursor-not-allowed border-[var(--hud-border)] bg-[var(--hud-surface-subtle)] text-[var(--hud-text-muted)]"
                       : stage === st
                       ? "border-[#22D3EE]/70 bg-[#22D3EE]/15 text-[#22D3EE] font-semibold"
-                      : "border-transparent bg-[var(--hud-chip-bg)] text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
+                      : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
                   }`}
                 >
-                  {stageLocked && <Lock className="w-3 h-3 text-[#F59E0B]" />}
+                  {stageLocked && <Lock className="w-3.5 h-3.5 text-[#F59E0B]" />}
                   <span>{st}</span>
                 </button>
               );
@@ -2153,105 +2542,8 @@ export const TechnicianCopilot: React.FC<Props> = ({
           </div>
         </section>
 
-        {/* 3. SAFETY LOCK (LOTO) */}
-        <section
-          className={`area-loto rounded-[20px] p-[3px] transition-all duration-300 ${
-            lotoConfirmed ? "bg-[#22C55E]/35" : "hazard-stripes"
-          }`}
-        >
-          <div className="hud-panel p-4 sm:p-5 space-y-3 bg-[var(--hud-bg-elevated)]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 relative">
-                {lotoJustBurst && (
-                  <span className="absolute -inset-2 rounded-full border-2 border-[#22C55E] animate-ring-burst pointer-events-none" />
-                )}
-                <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center border ${
-                    lotoConfirmed
-                      ? "bg-[#22C55E]/15 border-[#22C55E]/50 text-[#22C55E]"
-                      : "bg-[#F59E0B]/15 border-[#F59E0B]/50 text-[#F59E0B]"
-                  }`}
-                >
-                  {lotoConfirmed ? (
-                    <ShieldCheck className="w-5 h-5" />
-                  ) : (
-                    <ShieldAlert className="w-5 h-5" />
-                  )}
-                </div>
-                <div lang={activeLangMeta.htmlLang}>
-                  <h2 className="text-sm sm:text-base font-bold leading-tight">
-                    {ui.lotoTitle}
-                  </h2>
-                  <p
-                    className={`text-xs font-mono mt-0.5 flex items-center gap-1 ${
-                      lotoConfirmed ? "text-[#22C55E]" : "text-[#F59E0B]"
-                    }`}
-                  >
-                    {lotoConfirmed ? (
-                      <>
-                        <Unlock className="w-3.5 h-3.5" />
-                        <span>{ui.lotoConfirmedBanner} · {activeMachine}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>{ui.lotoLockedBanner}</span>
-                      </>
-                    )}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2" lang={activeLangMeta.htmlLang}>
-              {(
-                [
-                  { key: "estop", label: ui.lotoSteps[0] },
-                  { key: "isolatorOff", label: ui.lotoSteps[1] },
-                  { key: "lockAndTag", label: ui.lotoSteps[2] },
-                ] as const
-              ).map((item) => {
-                const checked = lotoChecklist[item.key];
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => toggleLotoItem(item.key)}
-                    aria-pressed={checked}
-                    className={`hud-btn w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left text-sm transition-colors ${
-                      checked
-                        ? "bg-[#22C55E]/12 border-[#22C55E]/55 font-semibold"
-                        : "bg-[var(--hud-surface-subtle)] border-[var(--hud-border)] hover:border-[#F59E0B]/50"
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                    <span
-                      className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                        checked
-                          ? "bg-[#22C55E] border-[#22C55E] text-[#07090D]"
-                          : "border-[var(--hud-border-strong)] text-transparent"
-                      }`}
-                    >
-                      <svg viewBox="0 0 20 20" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.5">
-                        <motion.path
-                          d="M4.5 10.5l3.5 3.5 7.5-8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          initial={false}
-                          animate={{ pathLength: checked ? 1 : 0, opacity: checked ? 1 : 0 }}
-                          transition={{ duration: 0.25 }}
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* 4. TRANSCRIPT + READ-BACK / WO TICKET + DOCKED INPUT */}
-        <section className="area-transcript hud-panel p-4 sm:p-5 flex flex-col gap-3.5">
+        {/* 4. TRANSCRIPT + GROUNDING + DOCKED INPUT */}
+        <section className="area-transcript hud-panel holo-glass p-4 sm:p-5 flex flex-col gap-3.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-base font-bold">Live Transcript & Grounding</h2>
             <div className="flex items-center gap-2 flex-wrap">
@@ -2259,9 +2551,9 @@ export const TechnicianCopilot: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setRxOpen(true)}
-                  className="min-h-[34px] px-2.5 py-1 rounded-full bg-[#2DD4BF]/18 border border-[#2DD4BF]/55 text-[var(--vital-teal)] text-xs font-mono font-semibold inline-flex items-center gap-1.5"
+                  className="min-h-[56px] px-3.5 py-2 rounded-full bg-[#2DD4BF]/18 border border-[#2DD4BF]/55 text-[var(--vital-teal)] text-xs font-mono font-semibold inline-flex items-center gap-1.5"
                 >
-                  <Stethoscope className="w-3.5 h-3.5" />
+                  <Stethoscope className="w-4 h-4" />
                   <span>Diagnosis Report (Rx)</span>
                 </button>
               )}
@@ -2269,9 +2561,9 @@ export const TechnicianCopilot: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => void openCitationDrawer(citations[0])}
-                  className="min-h-[34px] px-2.5 py-1 rounded-full bg-[#22D3EE]/15 border border-[#22D3EE]/45 text-[#22D3EE] text-xs font-mono inline-flex items-center gap-1.5"
+                  className="min-h-[56px] px-3.5 py-2 rounded-full bg-[#22D3EE]/15 border border-[#22D3EE]/45 text-[#22D3EE] text-xs font-mono inline-flex items-center gap-1.5"
                 >
-                  <BookOpen className="w-3.5 h-3.5" />
+                  <BookOpen className="w-4 h-4" />
                   <span>
                     {citations[0].doc_id} · p.{citations[0].page}
                   </span>
@@ -2279,126 +2571,6 @@ export const TechnicianCopilot: React.FC<Props> = ({
               )}
             </div>
           </div>
-
-          {/* Read-Back Confirmation Card / Perforated Green Created Ticket */}
-          <AnimatePresence mode="wait">
-            {readbackCard && (
-              <motion.div
-                key={readbackCard.mode + (readbackCard.wo_id || "")}
-                initial={{ opacity: 0, y: 14, rotateX: -12 }}
-                animate={{ opacity: 1, y: 0, rotateX: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                transition={{ type: "spring", stiffness: 260, damping: 24 }}
-                className={`rounded-2xl border p-4 relative overflow-hidden ${
-                  readbackCard.mode === "created" || readbackCard.mode === "debrief_saved"
-                    ? "border-[#22C55E]/70 bg-[#22C55E]/12"
-                    : "border-[#F59E0B]/65 bg-[#F59E0B]/10"
-                }`}
-              >
-                {readbackCard.mode === "confirming" ? (
-                  <div className="space-y-2.5" lang={activeLangMeta.htmlLang}>
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-xs font-mono uppercase tracking-wider text-[#F59E0B] font-bold">
-                        {ui.readbackTitle}
-                      </span>
-                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[#F59E0B]/20 text-[#F59E0B]">
-                        {ui.readbackWaiting}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div
-                        className={`p-2 rounded-lg border ${
-                          readbackCard.changedFields?.includes("machine_id")
-                            ? "border-[#F59E0B] bg-[#F59E0B]/20"
-                            : "border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]"
-                        }`}
-                      >
-                        <div className="text-[10px] font-mono text-[var(--hud-text-muted)]">{ui.readbackMachine}</div>
-                        <div className="font-mono font-bold mt-0.5">{readbackCard.machine_id}</div>
-                      </div>
-                      <div
-                        className={`p-2 rounded-lg border ${
-                          readbackCard.changedFields?.includes("priority")
-                            ? "border-[#F59E0B] bg-[#F59E0B]/20"
-                            : "border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]"
-                        }`}
-                      >
-                        <div className="text-[10px] font-mono text-[var(--hud-text-muted)]">{ui.readbackPriority}</div>
-                        <div className="font-mono font-bold mt-0.5">{readbackCard.priority || "medium"}</div>
-                      </div>
-                      <div className="col-span-2 p-2 rounded-lg border border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]">
-                        <div className="text-[10px] font-mono text-[var(--hud-text-muted)]">{ui.readbackFault}</div>
-                        <div className="font-medium mt-0.5">{readbackCard.fault_summary}</div>
-                      </div>
-                      {readbackCard.parts_needed && readbackCard.parts_needed.length > 0 && (
-                        <div className="col-span-2 p-2 rounded-lg border border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]">
-                          <div className="text-[10px] font-mono text-[var(--hud-text-muted)]">{ui.readbackParts}</div>
-                          <div className="font-mono mt-0.5">{readbackCard.parts_needed.join(", ")}</div>
-                        </div>
-                      )}
-                    </div>
-                    <div className="h-1 rounded-full overflow-hidden bg-white/10">
-                      <div className="h-full w-1/2 hud-skeleton" />
-                    </div>
-                  </div>
-                ) : (
-                  /* Perforated Green Ticket on Created / Saved */
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-dashed border-[#22C55E]/50">
-                      <div>
-                        <span className="text-[11px] font-mono uppercase text-[#22C55E]">
-                          CMMS Ticket Confirmed
-                        </span>
-                        <div className="text-lg font-mono font-bold text-[#22C55E]">
-                          {readbackCard.wo_id || readbackCard.debrief_id} created
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {readbackCard.wo_id && (
-                          <button
-                            type="button"
-                            onClick={() => copyWorkOrderId(readbackCard.wo_id!)}
-                            className="hud-btn min-h-[38px] px-3 py-1.5 rounded-lg bg-[#22C55E] text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5"
-                          >
-                            {copiedId ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                            <span>{copiedId ? "Copied" : "Copy ID"}</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setReadbackCard(null)}
-                          aria-label="Close ticket notice"
-                          className="p-1.5 rounded-lg text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="text-xs flex flex-wrap items-center justify-between gap-2 font-mono">
-                      <span>
-                        {readbackCard.machine_id} · {readbackCard.priority}
-                      </span>
-                      <span className="text-[#22C55E] font-semibold">LOTO ✓</span>
-                    </div>
-                    <p className="text-xs opacity-90">{readbackCard.fault_summary}</p>
-                    {rxReport && (
-                      <div className="pt-1 flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setRxOpen(true)}
-                          className="hud-btn min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#2DD4BF] hover:bg-teal-300 text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5"
-                        >
-                          <Stethoscope className="w-3.5 h-3.5" />
-                          <span>Diagnosis Report (Rx) · PDF / Share</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
 
           {/* Scrolling Conversation Feed */}
           <div
@@ -2504,9 +2676,9 @@ export const TechnicianCopilot: React.FC<Props> = ({
                                 key={`${c.doc_id}-${c.page}-${idx}`}
                                 type="button"
                                 onClick={() => void openCitationDrawer(c)}
-                                className="px-2.5 py-1 rounded-full bg-[#22D3EE]/15 hover:bg-[#22D3EE]/25 border border-[#22D3EE]/45 text-[11px] font-mono text-[#22D3EE] transition-colors inline-flex items-center gap-1.5"
+                                className="min-h-[56px] px-3.5 py-2 rounded-full bg-[#22D3EE]/15 hover:bg-[#22D3EE]/25 border border-[#22D3EE]/45 text-xs font-mono text-[#22D3EE] transition-colors inline-flex items-center gap-1.5"
                               >
-                                <BookOpen className="w-3 h-3 shrink-0" />
+                                <BookOpen className="w-3.5 h-3.5 shrink-0" />
                                 <span>{c.doc_id} · p.{c.page}</span>
                               </button>
                             ))}
@@ -2568,12 +2740,12 @@ export const TechnicianCopilot: React.FC<Props> = ({
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
                 placeholder={ui.typePlaceholder}
-                className="flex-1 min-h-[48px] px-3.5 py-2 text-[15px] rounded-xl border border-[var(--hud-border)] bg-[var(--hud-input-bg)] placeholder:text-[var(--hud-text-muted)]"
+                className="flex-1 min-h-[56px] px-3.5 py-2 text-[15px] rounded-xl border border-[var(--hud-border)] bg-[var(--hud-input-bg)] placeholder:text-[var(--hud-text-muted)]"
               />
               <button
                 type="submit"
                 lang={activeLangMeta.htmlLang}
-                className="hud-btn min-h-[48px] px-4 py-2 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] text-sm font-bold inline-flex items-center gap-1.5 shrink-0"
+                className="hud-btn min-h-[56px] px-5 py-2.5 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] text-sm font-bold inline-flex items-center gap-1.5 shrink-0"
               >
                 <Send className="w-4 h-4" />
                 <span>{ui.sendBtn}</span>
@@ -2587,7 +2759,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
                   type="button"
                   lang={activeLangMeta.htmlLang}
                   onClick={() => sendTextUtterance(phrase)}
-                  className="hud-btn min-h-[38px] px-3 py-1.5 rounded-full border border-[var(--hud-border)] bg-[var(--hud-chip-bg)] hover:border-[#22D3EE]/60 text-xs whitespace-nowrap shrink-0"
+                  className="hud-btn min-h-[56px] px-4 py-2 rounded-full border border-[var(--hud-border)] bg-[var(--hud-chip-bg)] hover:border-[#22D3EE]/60 text-xs whitespace-nowrap shrink-0"
                 >
                   {phrase}
                 </button>
@@ -2597,21 +2769,21 @@ export const TechnicianCopilot: React.FC<Props> = ({
         </section>
 
         {/* 5. VISION PANEL ("Alarm Screen Vision") */}
-        <section className="area-vision hud-panel p-4 sm:p-5 space-y-3.5">
+        <section className="area-vision hud-panel holo-glass p-4 sm:p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <ScanLine className="w-4 h-4 text-[#22D3EE]" />
               <h2 className="text-base font-bold">Alarm Screen Vision</h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl border border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]">
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl border border-[var(--hud-border)] bg-[var(--hud-surface-subtle)]">
               <button
                 type="button"
                 onClick={() => {
                   stopCamera();
                   setVisionMode("simulator");
                 }}
-                className={`min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg ${
+                className={`min-h-[56px] px-3 py-2 text-xs font-medium rounded-lg ${
                   visionMode === "simulator"
                     ? "bg-[#22D3EE] text-[#07090D] font-bold"
                     : "text-[var(--hud-text-muted)]"
@@ -2622,7 +2794,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => void startLiveCamera()}
-                className={`min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg ${
+                className={`min-h-[56px] px-3 py-2 text-xs font-medium rounded-lg ${
                   visionMode === "camera"
                     ? "bg-[#22D3EE] text-[#07090D] font-bold"
                     : "text-[var(--hud-text-muted)]"
@@ -2633,22 +2805,22 @@ export const TechnicianCopilot: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => takePhotoInputRef.current?.click()}
-                className={`min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 ${
+                className={`min-h-[56px] px-3 py-2 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 ${
                   visionMode === "photo"
                     ? "bg-[#22D3EE] text-[#07090D] font-bold"
                     : "text-[var(--hud-text-muted)] hover:text-[var(--hud-text)]"
                 }`}
               >
-                <Camera className="w-3.5 h-3.5" />
+                <Camera className="w-4 h-4" />
                 <span lang={activeLangMeta.htmlLang}>{ui.takePhoto}</span>
               </button>
               <button
                 type="button"
                 disabled={analyzingDoc}
                 onClick={() => uploadPhotoInputRef.current?.click()}
-                className="min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg text-[var(--hud-text-muted)] hover:text-[var(--hud-text)] inline-flex items-center gap-1.5"
+                className="min-h-[56px] px-3 py-2 text-xs font-medium rounded-lg text-[var(--hud-text-muted)] hover:text-[var(--hud-text)] inline-flex items-center gap-1.5"
               >
-                <ImagePlus className="w-3.5 h-3.5" />
+                <ImagePlus className="w-4 h-4" />
                 <span lang={activeLangMeta.htmlLang}>
                   {analyzingDoc ? "Analysing…" : ui.uploadLabel}
                 </span>
@@ -2681,7 +2853,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
           />
 
           {visionMode === "simulator" && (
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {(Object.keys(ALARM_PRESETS) as AlarmPresetKey[]).map((key) => {
                 const active = selectedPreset === key;
                 return (
@@ -2689,7 +2861,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
                     key={key}
                     type="button"
                     onClick={() => setSelectedPreset(key)}
-                    className={`hud-btn min-h-[38px] px-2.5 py-1 text-xs font-mono rounded-lg border transition-all ${
+                    className={`hud-btn min-h-[56px] px-3.5 py-2 text-xs font-mono rounded-xl border transition-all ${
                       active
                         ? "border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE] shadow-[0_0_14px_rgba(34,211,238,0.28)] font-semibold"
                         : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-muted)]"
@@ -2710,13 +2882,13 @@ export const TechnicianCopilot: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={toggleContinuousCamera}
-                className={`hud-btn min-h-[34px] px-2.5 py-1 rounded-lg border font-mono text-[11px] inline-flex items-center gap-1.5 ${
+                className={`hud-btn min-h-[56px] px-3.5 py-2 rounded-xl border font-mono text-xs inline-flex items-center gap-1.5 ${
                   continuousCam
                     ? "border-[#EF4444] bg-[#EF4444]/15 text-[#EF4444]"
                     : "border-[var(--hud-border)] bg-[var(--hud-chip-bg)] text-[var(--hud-text-secondary)]"
                 }`}
               >
-                <Radio className="w-3.5 h-3.5" />
+                <Radio className="w-4 h-4" />
                 <span>{continuousCam ? "Stop 1fps stream" : "Stream 1fps (10s)"}</span>
               </button>
             </div>
@@ -2797,7 +2969,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
           <button
             type="button"
             onClick={sendAlarmFrame}
-            className="hud-btn w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] text-sm font-bold flex items-center justify-center gap-2"
+            className="hud-btn w-full min-h-[56px] px-4 py-3 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] text-sm font-bold flex items-center justify-center gap-2"
           >
             {visionMode === "photo" ? (
               <ImageIcon className="w-4 h-4" />
@@ -2815,7 +2987,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
         </section>
 
         {/* 6. TOOL ACTIVITY TIMELINE */}
-        <section className="area-tools hud-panel p-4 sm:p-5 space-y-3">
+        <section className="area-tools hud-panel holo-glass p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold">Tool Activity Timeline</h2>
             <span className="text-xs font-mono text-[var(--hud-text-muted)]">
@@ -2877,7 +3049,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
 
         {/* 7. LIVE METRICS STRIP */}
         <section className="area-metrics grid grid-cols-2 gap-3">
-          <div className="hud-panel hud-panel-lift p-3.5">
+          <div className="hud-panel holo-glass hud-panel-lift p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-mono text-[var(--hud-text-muted)]">REPLY LATENCY</span>
               <SparklineSvg values={latencyHistory} color={sparkStroke} />
@@ -2890,7 +3062,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="hud-panel hud-panel-lift p-3.5">
+          <div className="hud-panel holo-glass hud-panel-lift p-3.5">
             <div className="text-[11px] font-mono text-[var(--hud-text-muted)]">COST THIS CALL</div>
             <div className="mt-1 text-xl font-mono font-bold tabular-nums text-[#22D3EE]">
               ₹{tokens ? tokens.costInr.toFixed(2) : "0.00"}
@@ -2900,7 +3072,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="hud-panel hud-panel-lift p-3.5">
+          <div className="hud-panel holo-glass hud-panel-lift p-3.5">
             <div className="text-[11px] font-mono text-[var(--hud-text-muted)]">ACTIVE STAGE</div>
             <div className="mt-1 text-base font-mono font-bold">
               {stage}
@@ -2911,7 +3083,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="hud-panel hud-panel-lift p-3.5">
+          <div className="hud-panel holo-glass hud-panel-lift p-3.5">
             <div className="text-[11px] font-mono text-[var(--hud-text-muted)]">LOTO GATE</div>
             <div
               className={`mt-1 text-base font-mono font-bold ${
@@ -2958,7 +3130,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
                   type="button"
                   onClick={() => setCitationDrawer(null)}
                   aria-label="Close manual sheet"
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center"
+                  className="min-h-[56px] min-w-[56px] rounded-xl border border-[var(--hud-border)] flex items-center justify-center"
                 >
                   <X className="w-5 h-5" />
                 </button>

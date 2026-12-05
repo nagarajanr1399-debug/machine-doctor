@@ -244,47 +244,10 @@ function parseJsonResponse<T>(rawText: string): T {
   return JSON.parse(cleaned) as T;
 }
 
-async function generateWithTextFallback(params: {
-  contents: unknown;
-  responseMimeType?: string;
-}) {
-  const ai = getGenAI();
-  const candidates = Array.from(
-    new Set([CONFIG.textModel, "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash"])
-  ).filter(Boolean);
-
-  let lastErr: unknown;
-  for (const model of candidates) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        return await ai.models.generateContent({
-          model,
-          contents: params.contents as Parameters<typeof ai.models.generateContent>[0]["contents"],
-          ...(params.responseMimeType
-            ? { config: { responseMimeType: params.responseMimeType } }
-            : {}),
-        });
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const transient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(msg);
-        if (transient && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 350));
-          continue;
-        }
-        if (transient || /404|NOT_FOUND/i.test(msg)) {
-          break; // try next fallback model
-        }
-        throw err;
-      }
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new Error("All text models unavailable.");
-}
-
 export async function analyzeDocumentWithGemini(
   doc: Extract<DocumentValidationResult, { ok: true }>
 ): Promise<DocumentAnalysisResult> {
+  const ai = getGenAI();
   const prompt = [
     "You are an industrial maintenance engineering analyst.",
     "Analyze the attached factory document (work slip, maintenance report, HMI dump, or machine manual excerpt).",
@@ -317,9 +280,12 @@ export async function analyzeDocumentWithGemini(
           `${prompt}\n\n--- FILE: ${doc.fileName} ---\n${(doc.textContent || "").slice(0, 60000)}`,
         ];
 
-  const response = await generateWithTextFallback({
+  const response = await ai.models.generateContent({
+    model: CONFIG.textModel,
     contents,
-    responseMimeType: "application/json",
+    config: {
+      responseMimeType: "application/json",
+    },
   });
 
   const text = response.text || "";
@@ -373,6 +339,7 @@ export async function extractManualPagesWithGemini(
     return splitMarkdownOrTextIntoPages(doc.textContent || "", doc.fileName, MAX_MANUAL_PAGES);
   }
 
+  const ai = getGenAI();
   const prompt = [
     `Extract the text of this factory machine manual page by page (up to ${MAX_MANUAL_PAGES} pages max).`,
     "Prefix every page strictly with `[[PAGE N]]` on its own line (e.g. `[[PAGE 1]]`, `[[PAGE 2]]`).",
@@ -380,7 +347,8 @@ export async function extractManualPagesWithGemini(
     "Output plain text/markdown only.",
   ].join("\n");
 
-  const response = await generateWithTextFallback({
+  const response = await ai.models.generateContent({
+    model: CONFIG.textModel,
     contents: [
       {
         inlineData: {

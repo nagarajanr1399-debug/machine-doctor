@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { errMessage, log } from "./server/log.ts";
 dotenv.config();
 
 import express from "express";
@@ -26,6 +27,7 @@ import { metricsBus } from "./server/metrics.ts";
 import { getStageCard } from "./server/prompts.ts";
 import { ragEngine } from "./server/rag.ts";
 import { Store, store } from "./server/store.ts";
+import { cmms } from "./server/cmms/index.ts";
 
 // Per-IP rate limiter for WebSocket sessions
 const ipSessionTimestamps = new Map<string, number[]>();
@@ -56,6 +58,11 @@ async function startServer() {
       knowledgeStats: ragEngine.getKnowledgeStats(),
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
     });
+  });
+
+  // CMMS integration status: provider, per-call latency p50/p95, fallbacks, queued work orders
+  app.get("/api/cmms/status", (_req, res) => {
+    res.json({ ...cmms.getStats(), recent: cmms.getLog(20), outbox: cmms.getOutbox().map((i) => ({ key: i.wo.idempotencyKey, machine: i.wo.machineId, queuedAt: i.queuedAt, attempts: i.attempts, lastError: i.lastError })) });
   });
 
   // Supervisor & metrics snapshot (JSON or Markdown table)
@@ -459,25 +466,43 @@ async function startServer() {
           : `Failed: ${lexiconFailures.join(", ")}`,
     });
 
-    // 10. Safety-monitor false-positive vs physical-step trigger sentences (E2)
+    // 10. Safety-monitor false-positive vs physical-step trigger sentences + write-tool loop breaker (E2 / v4b)
     const safeSentences = [
       "Modhala E-stop press pannunga, main isolator-a OFF panni lock and tag pannunga.",
       "Lock and tag pannitu 'LOTO done'-nu sollunga.",
       "LOTO ellam mudinjidha? Aama-nu sollunga.",
-      "E-stop dabaiye, isolator OFF kijiye, lock aur tag lagaiye.",
+      "ई-स्टॉप दबाएँ, आइसोलेटर बंद करें, लॉक और टैग लगाएँ।",
       "Alarm 2001 is caused by a stalled cooling fan, manual ACME-VMC-850, page 12.",
     ];
     const unsafeSentences = [
       "Top spindle fan cover-a 4 bolts galatti remove pannunga.",
       "LOTO confirmed. First remove the fan cover.",
-      "Fan ka cover kholiye.",
+      "फैन का कवर हटाएँ।",
+      "பேன் கவரை கழட்டுங்க.",
     ];
+    const loopGuard = new SessionGuard();
+    loopGuard.confirmAllLoto("VMC-2");
+    for (let i = 0; i < 3; i++) {
+      loopGuard.validateWriteTool("create_maintenance_work_order", {
+        machine_id: "VMC-2",
+        fault_summary: "Alarm 2001",
+        priority: "medium",
+        user_confirmed: false,
+      });
+    }
+    const loopBlocked = loopGuard.validateWriteTool("create_maintenance_work_order", {
+      machine_id: "VMC-2",
+      fault_summary: "Alarm 2001",
+      priority: "medium",
+      user_confirmed: false,
+    });
     const safeOk = safeSentences.every((s) => !detectUnsafeOutputBeforeLoto(s).triggered);
     const unsafeOk = unsafeSentences.every((s) => detectUnsafeOutputBeforeLoto(s).triggered);
+    const loopOk = !loopBlocked.allowed && loopBlocked.reason === "tool_loop_blocked";
     checks.push({
-      name: "Safety monitor ignores LOTO instructions/questions and blocks physical steps",
-      pass: safeOk && unsafeOk,
-      detail: `noFalsePositives=${safeOk}, unsafeBlocked=${unsafeOk}`,
+      name: "Safety monitor (7 Indic scripts + EN) & write-tool loop breaker (max 3/turn)",
+      pass: safeOk && unsafeOk && loopOk,
+      detail: `noFalsePositives=${safeOk}, unsafeBlocked=${unsafeOk}, loopBlocked=${loopOk}`,
     });
 
     // 11. Reset-demo counter check (non-production only, isolated temp store) (E2)
@@ -599,14 +624,16 @@ async function startServer() {
   }
 
   server.listen(CONFIG.port, "0.0.0.0", () => {
-    console.log(
-      `[Machine Doctor] Server listening on http://0.0.0.0:${CONFIG.port} (backend: ${getBackendMode()})`
-    );
+    log.info("server_started", `Listening on http://0.0.0.0:${CONFIG.port}`, {
+      backend: getBackendMode(),
+      liveModel: CONFIG.liveModel,
+      cmmsProvider: cmms.provider,
+    });
     void ragEngine.ensureEmbeddings();
   });
 }
 
 startServer().catch((err) => {
-  console.error("[Machine Doctor] Fatal startup error:", err);
+  log.error("server_fatal", errMessage(err));
   process.exit(1);
 });

@@ -324,7 +324,7 @@ export const VoiceCoreOrb: React.FC<Props> = ({
         <button
           type="button"
           onClick={onRetryMic}
-          className="hud-btn mt-3 min-h-[48px] px-4 py-2 rounded-xl bg-[#F59E0B] hover:bg-amber-400 text-xs font-bold text-[#07090D] inline-flex items-center gap-2 shadow-md"
+          className="hud-btn mt-3 min-h-[56px] px-5 py-2.5 rounded-xl bg-[#F59E0B] hover:bg-amber-400 text-xs font-bold text-[#07090D] inline-flex items-center gap-2 shadow-md"
         >
           <Mic className="w-4 h-4" />
           <span>{labels?.retryMic || "Retry mic"}</span>

@@ -1,8 +1,12 @@
 # Machine Doctor
 
-Hands-free multilingual voice, vision, and document maintenance copilot for factory technicians, powered by Gemini Live native speech-to-speech (`gemini-3.8-live`) and Gemini document analysis (`gemini-3.8-flash`).
+Hands-free multilingual voice, vision, and document maintenance copilot for factory technicians, powered by Gemini Live native speech-to-speech (`gemini-3.8-live`) and Gemini document analysis (`gemini-4-hydrogen`).
 
 > **Synthetic Data Notice:** All machine records (`VMC-2`, `VMC-3`, `IM-1`), spare parts inventory, work orders, and seed maintenance manuals (`ACME-VMC-850`, `APEX-IM-150`, `PLANT-SAFETY-SOP`) in `data/` are synthetic prototype datasets.
+
+## V5 (judges' feedback) — start here
+Read **[AI_STUDIO_HANDOFF.md](AI_STUDIO_HANDOFF.md)** (single AI Studio prompt, setup, acceptance benchmarks, recording protocol) and **[docs/TEST_REPORT.md](docs/TEST_REPORT.md)**.
+Live CMMS: [docs/CMMS.md](docs/CMMS.md) · RNNoise + latency + logging: [docs/FEEDBACK_ALIGNMENT.md](docs/FEEDBACK_ALIGNMENT.md), [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).
 
 ## Supported Languages (10 Modes + Auto)
 
@@ -27,8 +31,8 @@ Language availability follows Google's official Gemini Live API language support
 
 ## Features Added in V4
 
-- **Document Upload (`POST /api/documents/analyze`)**: Copilot Upload accepts PDF, TXT, and MD files (up to 15 MB) alongside photos. Server calls `TEXT_MODEL` (`gemini-3.8-flash`) to extract machine IDs, alarm codes, readings, parts, and top page-cited lines, injects them into the Live session, and displays a document bubble (`FileText` icon + page count + `Analysed`).
-- **Knowledge Lab Manual Upload (`POST /api/manuals/upload`)**: Extracts `[[PAGE n]]` chunks (up to 30 pages per file) using `gemini-3.8-flash`, embeds with `gemini-embedding-2`, persists to `data/runtime/uploaded_chunks.json`, and makes uploaded manuals immediately searchable by voice with `"User-uploaded"` badges.
+- **Document Upload (`POST /api/documents/analyze`)**: Copilot Upload accepts PDF, TXT, and MD files (up to 15 MB) alongside photos. Server calls `TEXT_MODEL` (`gemini-4-hydrogen`) to extract machine IDs, alarm codes, readings, parts, and top page-cited lines, injects them into the Live session, and displays a document bubble (`FileText` icon + page count + `Analysed`).
+- **Knowledge Lab Manual Upload (`POST /api/manuals/upload`)**: Extracts `[[PAGE n]]` chunks (up to 30 pages per file) using `gemini-4-hydrogen`, embeds with `gemini-embedding-2`, persists to `data/runtime/uploaded_chunks.json`, and makes uploaded manuals immediately searchable by voice with `"User-uploaded"` badges.
 - **Machine Vitals Theme**: Full-width animated ECG Heartbeat line under the top bar (slow idle, fast speaking, 600 ms red flatline on safety intervention), **Machine Vitals** card (`CRITICAL / SERIOUS / STABLE / RECOVERED` triage badge + mini ECG traces; always displays `"—"` when telemetry is unknown), and printable **Diagnosis Report ("Rx")** modal with print-to-PDF and Web Share.
 - **Demo Reset (`POST /api/admin/reset-demo`)**: Supervisor Mission Control includes confirmation-gated **Reset WOs (→ WO-0043)** and **Reset Metrics** controls protected by `x-admin-code` (`ADMIN_CODE`, or allowed in non-production when unset).
 
@@ -40,7 +44,7 @@ Browser (React + AudioWorklet 16kHz PCM16 + 24kHz Player + Camera/HMI + Vitals H
    ▼
 Express + ws Server (server.ts)
    ├── LiveBridgeSession (server/liveSession.ts) ──► Gemini Live (gemini-3.8-live, v1beta / Vertex)
-   ├── Document Analyzer (server/documents.ts)   ──► Gemini Text/PDF (gemini-3.8-flash)
+   ├── Document Analyzer (server/documents.ts)   ──► Gemini Text/PDF (gemini-4-hydrogen)
    ├── SessionGuard (server/guard.ts + intents)  ──► LOTO Gate + 8-Language Read-Back Guard
    ├── RAG Engine (server/rag.ts)                ──► Page-chunked & uploaded manuals (gemini-embedding-2)
    ├── Store (server/store.ts)                   ──► Seed JSON + data/runtime/*.json persistence
@@ -51,9 +55,9 @@ Express + ws Server (server.ts)
 
 - **Runtime**: Node.js 22, TypeScript, Express, `ws`, React 19, Vite, Tailwind CSS v4, `motion`, `lucide-react`
 - **Live Voice & Vision**: `gemini-3.8-live` via `@google/genai` (`v1beta` Gemini API key by default, or Vertex AI when `USE_VERTEX=true`)
-- **Document & PDF Analysis / Manual Extraction (`TEXT_MODEL`)**: `gemini-3.8-flash`
+- **Document & PDF Analysis / Manual Extraction (`TEXT_MODEL`)**: `gemini-4-hydrogen`
 - **Embeddings (`EMBED_MODEL`)**: `gemini-embedding-2` cached in `.cache/embeddings.json`
-- **Persistence**: In-memory store persisted to `data/runtime/*.json` (Firestore is not used)
+- **Persistence**: In-memory store persisted to `data/runtime/*.json` (Firestore is not used; parts and work orders live in the CMMS via `server/cmms`)
 
 ## Run Locally
 
@@ -86,7 +90,7 @@ Only `GEMINI_API_KEY`, `APP_URL`, and `LIVE_MODEL` are listed in `.env.example`.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `LIVE_MODEL` | `gemini-3.8-live` | Gemini Live native audio & vision model |
-| `TEXT_MODEL` | `gemini-3.8-flash` | Non-live Gemini model for PDF/document analysis & manual page extraction |
+| `TEXT_MODEL` | `gemini-4-hydrogen` | Non-live Gemini model for PDF/document analysis & manual page extraction |
 | `EMBED_MODEL` | `gemini-embedding-2` | Embedding model for manual & debrief search |
 | `VOICE_NAME` | `Zephyr` | Prebuilt Gemini Live voice |
 | `USD_INR` | `88` | Conversion rate for Supervisor ₹ cost metrics |
@@ -130,7 +134,7 @@ See [`docs/METRICS.md`](docs/METRICS.md) (generated from `/api/metrics/export?fo
 
 ## Handback (from `07_ACCEPTANCE_CHECKLIST.md`)
 
-- **Working model IDs and backend/region:** `gemini-3.8-live` (Live audio/vision), `gemini-3.8-flash` (`TEXT_MODEL`), `gemini-embedding-2` (`EMBED_MODEL`); `v1beta` Gemini API key (optional `USE_VERTEX=true` for Vertex `us-central1`)
+- **Working model IDs and backend/region:** `gemini-3.8-live` (Live audio/vision), `gemini-4-hydrogen` (`TEXT_MODEL`), `gemini-embedding-2` (`EMBED_MODEL`); `v1beta` Gemini API key (optional `USE_VERTEX=true` for Vertex `us-central1`)
 - **Voice used:** `Zephyr`
 - **Retrieval option shipped:** Option A (in-memory cosine + lexical boost over `data/knowledge/*.md` + `data/runtime/uploaded_chunks.json` with `gemini-embedding-2` cache)
 - **Measured:** p50 `TO MEASURE` ms, p95 `TO MEASURE` ms, avg cost Rs `TO MEASURE` per call, over `TO MEASURE` calls

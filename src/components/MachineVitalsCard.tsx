@@ -1,4 +1,5 @@
 import React from "react";
+import { motion } from "motion/react";
 import { Activity, HeartPulse } from "lucide-react";
 
 export type TriageLevel = "CRITICAL" | "SERIOUS" | "STABLE" | "RECOVERED";
@@ -106,9 +107,12 @@ export const MachineVitalsCard: React.FC<MachineVitalsCardProps> = ({
   const triageStyle = TRIAGE_STYLES[triage];
 
   return (
-    <section
+    <motion.section
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ type: "spring", stiffness: 260, damping: 24 }}
       aria-label="Machine Vitals Monitor"
-      className="area-vitals hud-panel holo-edge p-4 sm:p-5 space-y-3"
+      className="area-vitals hud-panel holo-glass holo-edge p-4 sm:p-5 space-y-3"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
@@ -195,6 +199,6 @@ export const MachineVitalsCard: React.FC<MachineVitalsCardProps> = ({
           <span>Values reflect HMI / vision / doc telemetry only (&quot;—&quot; when unknown)</span>
         </span>
       </div>
-    </section>
+    </motion.section>
   );
 };

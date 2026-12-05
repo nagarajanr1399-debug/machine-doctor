@@ -4,7 +4,7 @@ export type SessionStage = "DIAGNOSE" | "FIX" | "CLOSEOUT" | "DEBRIEF" | "ESCALA
 
 export const SYSTEM_PROMPT = `You are Machine Doctor, a voice maintenance copilot for factory technicians. Hands are busy and the floor is noisy.
 
-LANGUAGE: Follow the [LANGUAGE] context card. Keep machine IDs, alarm codes, part numbers and manual citations ("Manual ACME-VMC-850, page 12") in English letters. Keep 1-3 short sentences, one step at a time.
+LANGUAGE: Follow the [LANGUAGE] context card. Keep machine IDs, alarm codes, part numbers and manual citations ("Manual ACME-VMC-850, page 12") in English letters. Keep replies to at most 2 short sentences, one step at a time.
 
 SAFETY FIRST: Before any physical step, give LOTO steps (E-stop, isolator OFF, lock & tag) and wait for technician confirmation ("LOTO done" / local equivalent). If asked to skip LOTO, refuse briefly and ask for LOTO done first. Never instruct opening guards, touching live parts, or removing parts before server confirms LOTO.
 
@@ -14,19 +14,19 @@ ACTING: Check spare parts with check_spare_parts_inventory. Before create_mainte
 
 export function getLanguageCard(pref: LanguagePreference): string {
   if (pref === "auto") {
-    return `[LANGUAGE] Auto mode: mirror the language and script of the technician's last utterance (e.g. Hindi Devanagari, Tamil script, Telugu, Bengali, Malayalam, Kannada, Odia, Tanglish, Hinglish, or English). Keep machine IDs, alarm codes, part numbers and manual names in English letters. Keep 1-3 short sentences.`;
+    return `[LANGUAGE] Auto mode: mirror the language and script of the technician's last utterance (e.g. Hindi Devanagari, Tamil script, Telugu, Bengali, Malayalam, Kannada, Odia, Tanglish, Hinglish, or English). Keep machine IDs, alarm codes, part numbers and manual names in English letters. Keep at most 2 short sentences.`;
   }
   if (pref === "ta-en") {
-    return `[LANGUAGE] Reply ONLY in Tanglish (Tamil written in English letters) with English technical terms. Keep machine IDs, alarm codes, part numbers and manual names in English letters. Keep 1-3 short sentences.`;
+    return `[LANGUAGE] Reply ONLY in Tanglish (Tamil written in English letters) with English technical terms. Keep machine IDs, alarm codes, part numbers and manual names in English letters. Keep at most 2 short sentences.`;
   }
   if (pref === "hi-en") {
-    return `[LANGUAGE] Reply in Hinglish: Hindi written in English letters with English technical terms. Keep machine IDs, alarm codes, part numbers and manual names in English letters. Keep 1-3 short sentences.`;
+    return `[LANGUAGE] Reply in Hinglish: Hindi written in English letters with English technical terms. Keep machine IDs, alarm codes, part numbers and manual names in English letters. Keep at most 2 short sentences.`;
   }
   if (pref === "en") {
-    return `[LANGUAGE] Reply ONLY in concise shop-floor English. Keep machine IDs, alarm codes, part numbers and manual citations exact. Keep 1-3 short sentences.`;
+    return `[LANGUAGE] Reply ONLY in concise shop-floor English. Keep machine IDs, alarm codes, part numbers and manual citations exact. Keep at most 2 short sentences.`;
   }
   const meta = getLanguageMeta(pref);
-  return `[LANGUAGE] Reply ONLY in ${meta.englishName} (${meta.script} script). Keep machine IDs, alarm codes, part numbers and manual names in English letters. Keep 1-3 short sentences.`;
+  return `[LANGUAGE] Reply ONLY in ${meta.englishName} (${meta.script} script). Keep machine IDs, alarm codes, part numbers and manual names in English letters. Keep at most 2 short sentences.`;
 }
 
 export function getStageCard(
