@@ -1,12 +1,22 @@
 # Changelog
 
+## V5.1 — 6 Dec 2026
+- **Language lock + drift monitor (10 modes + Auto):** appended `[LANGUAGE LOCK]` reminders to every stage card, `[SERVER]` note, vision/document injection, and tool response; added script/Tanglish/Hinglish drift detection with automatic server correction and Supervisor dashboard drift counts.
+- **`escalated:` LOTO-bypass fix:** preserved strict server-enforced LOTO, read-back, and single-yes checks so escalation prefixes cannot skip safety gates.
+- **Latency capture fix on interruption:** accurately tracks reply latency when turns are interrupted or barged in.
+- **RAG alarm-code fast path:** skips the ~300–400 ms embedding round trip when the queried alarm code is already known in the manual index.
+- **Admin-protected manual upload:** `POST /api/manuals/upload` enforces `ADMIN_CODE` via `x-admin-code` when configured, with inline prompt in Knowledge Lab.
+- **Live LOTO on Supervisor tiles:** Plant Floor Machine tiles display real-time `0/3`–`3/3` LOTO confirmation rings and active alarms from live sessions.
+- **Mic auto-recovery:** automatic mic track retry on unexpected `"ended"`, audio/wake-lock resume on `visibilitychange`/`pageshow`, and 3-attempt WebSocket reconnect backoff.
+- **Isolated test runtime:** Vitest runs against a temporary `MD_RUNTIME_DIR` so test runs never pollute `data/runtime/`.
+
 ## V5.0 — Judges' feedback: live CMMS, RNNoise, latency proof, Cloud Logging
 - Pluggable `CmmsAdapter` with live **MaintainX** integration (idempotent work orders, 2 s timeout, read fallback, write outbox) and the mock kept for offline demos.
 - **RNNoise** (WASM, on-device) in the mic chain with ON/OFF switch; factory noise now mixed into the mic; adaptive client speech gate.
 - Reply latency tagged by noise condition with tool vs model time; per-condition table in the metrics export.
 - Structured JSON logs for Google Cloud Logging + log-based latency metrics (`ops/`).
 - Fixed RAG ranking so alarm 2001 cites manual pages 12/13 first.
-- See `AI_STUDIO_HANDOFF.md` and `docs/TEST_REPORT.md`.
+- See `docs/internal/AI_STUDIO_HANDOFF.md` and `docs/TEST_REPORT.md`.
 
 ## V4.0 — Safety Polish, 10-Language Copilot, Document Upload & Machine Vitals Theme
 - **Part A — Safety & UX Fixes**:

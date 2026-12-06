@@ -1,16 +1,15 @@
-# Machine Doctor V5 — Full Test Report (4 Dec 2026)
+# Machine Doctor V5.1 — Full Test Report (6 Dec 2026)
 
-Scope: everything that can be tested without a microphone and a Gemini API key. The live voice round trip
-(Gemini Live audio, barge-in, Tamil/Tanglish speech) must be tested by the developer in AI Studio. See
-`AI_STUDIO_HANDOFF.md` §4.
+Scope: automated unit/integration checks plus server smoke tests without requiring a hardware microphone. The live voice round trip
+(Gemini Live audio, barge-in, Tamil/Tanglish speech) is verified separately per `docs/internal/AI_STUDIO_HANDOFF.md` §4.
 
 ## Summary
 | Area | Result |
 |---|---|
 | TypeScript (`npm run lint`) | ✅ 0 errors |
-| Unit + integration tests (`npm test`) | ✅ 47 / 47 (7 files) |
+| Unit + integration tests (`npm test`) | ✅ 54 / 54 (8 files) |
 | Production build (`npm run build`) | ✅ (RNNoise WASM + worklet bundled) |
-| Server smoke (`NODE_ENV=production`) | ✅ `/`, `/api/health`, `/api/selftest` 10/10, `/api/cmms/status`, `/api/manuals/*`, `/api/metrics/export` |
+| Server smoke (`NODE_ENV=production`) | ✅ `/`, `/api/health`, `/api/selftest` 11/11, `/api/cmms/status`, `/api/manuals/*`, `/api/metrics/export` |
 | Live MaintainX (trial account) | ✅ 21 / 21 |
 | RNNoise bench (headless Chrome) | ✅ noise floor −45 dB, speech level kept |
 | Cloud Logging format | ✅ JSON lines with `severity`, `message`, `event` on Cloud Run / `LOG_FORMAT=json` |
@@ -21,15 +20,17 @@ Scope: everything that can be tested without a microphone and a Gemini API key. 
 0.99 display cap, and page 1 was cited first. That was the one failing V1 test. Ranking now uses the unclamped score, and
 alarm-matched manual pages rank above technician notes. Pages 12 and 13 are now cited first, with the debrief note third.
 
-## Unit + integration tests (47)
+## Unit + integration tests (54 tests / 8 files)
 | File | Tests | Covers |
 |---|---|---|
-| `tests/guard.test.ts` | LOTO intents, write-confirm matrix (Tamil/Tanglish/English), stage gate, safety monitor |
-| `tests/rag.test.ts` | Alarm 2001 → pages 12/13; off-manual → `no_match`; IM-1 3010; new debrief searchable |
-| `tests/store.test.ts`, `tests/documents.test.ts` | WO numbering, parts lookup, document parsing |
-| `tests/cmms.test.ts` (18) | Same contract suite on **mock** and **MaintainX** (in-memory fake with real JSON shapes): part search, machine filter, out-of-stock + alternative, asset lookup, idempotent create, open WOs, notes; MaintainX priority/asset/LOTO mapping; bad key; 2 s timeout; read fallback; queued write synced once; refused write not queued; latency stats |
-| `tests/metrics_noise.test.ts` (2) | Noise-condition labels; per-condition p50 / model-only p50 / % under 1 s; Markdown table |
-| `tests/flow.test.ts` (6) | Full demo call without Gemini: grounded citation p.12/13 → refuses to guess → part stock via CMMS → WO blocked before LOTO → read-back, then exactly one WO on "aama, podunga" → unconfirmed WO refused |
+| `tests/guard.test.ts` | 15 | LOTO intents, write-confirm matrix (Tamil/Tanglish/English), stage gate, safety monitor, `escalated:` LOTO gate, write-tool loop breaker |
+| `tests/rag.test.ts` | 4 | Alarm 2001 → pages 12/13; off-manual → `no_match`; IM-1 3010; new debrief searchable |
+| `tests/store.test.ts` | 3 | WO numbering, parts lookup, demo reset to `WO-0043` |
+| `tests/documents.test.ts` | 2 | File size/MIME limits (413/400), Knowledge Lab manual indexing |
+| `tests/cmms.test.ts` | 18 | Same contract suite on **mock** and **MaintainX** (in-memory fake with real JSON shapes): part search, machine filter, out-of-stock + alternative, asset lookup, idempotent create, open WOs, notes; MaintainX priority/asset/LOTO mapping; bad key; 2 s timeout; read fallback; queued write synced once; refused write not queued; latency stats |
+| `tests/metrics_noise.test.ts` | 2 | Noise-condition labels; per-condition p50 / model-only p50 / % under 1 s; Markdown table |
+| `tests/flow.test.ts` | 7 | Full demo call without Gemini: grounded citation p.12/13 → refuses to guess → part stock via CMMS → WO blocked before LOTO → read-back, then exactly one WO on "aama, podunga" → unconfirmed WO refused |
+| `tests/language.test.ts` | 3 | Language lock reminders, Auto language detection across Indic scripts & Tanglish/Hinglish, output language drift detection |
 
 ## Live MaintainX (21/21, called from India, trial account)
 | Check | Result |
@@ -64,6 +65,6 @@ Limit: stationary noise is RNNoise's best case. Impacts and air blasts will be r
 
 ## Not tested here (needs the developer)
 1. Gemini Live audio round trip, barge-in, Tamil/Tanglish speech recognition: needs a mic + `GEMINI_API_KEY`.
-2. Latency under noise with real speech: run the 3-condition protocol in `AI_STUDIO_HANDOFF.md`.
+2. Latency under noise with real speech: run the 3-condition protocol in `docs/internal/AI_STUDIO_HANDOFF.md`.
 3. RNNoise on the target tablet/phone browser (Chrome on Android recommended). The button shows `N/A` if WASM can't load.
 4. Cloud Monitoring chart: needs the deployed Cloud Run service (`docs/OBSERVABILITY.md`).

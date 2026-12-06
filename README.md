@@ -6,6 +6,7 @@
 
 **Talk to your machine's manual — in your own language — with safety enforced by the server, not by luck.**
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-machine--doctor.ai.studio-00E5FF?logo=googlecloud&logoColor=white)](https://machine-doctor.ai.studio/)
 ![Gemini Live](https://img.shields.io/badge/Gemini_Live-gemini--3.8--live-4285F4?logo=googlegemini&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-22-339933?logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
@@ -14,12 +15,13 @@
 ![Tailwind](https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?logo=tailwindcss&logoColor=white)
 ![Cloud Run](https://img.shields.io/badge/Google_Cloud_Run-ready-4285F4?logo=googlecloud&logoColor=white)
 ![MaintainX](https://img.shields.io/badge/CMMS-MaintainX_REST_v1-0B5FFF)
-![Tests](https://img.shields.io/badge/tests-50%2F50_passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-54%2F54_passing-brightgreen)
 ![Languages](https://img.shields.io/badge/languages-10_%2B_Auto-orange)
+![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
-**Team Techno Crackers** · Build with Google Gemini Hackathon · Problem Statement 01
+**Live demo:** [https://machine-doctor.ai.studio/](https://machine-doctor.ai.studio/) · **Team Techno Crackers** · Build with Google Gemini Hackathon · Problem Statement 01
 
-[Problem](#-problem) · [Solution](#-solution) · [Architecture](#-system-architecture) · [Flows](#-how-a-voice-turn-works) · [Safety](#-safety-model-loto-gate) · [CMMS](#-live-cmms-integration-maintainx) · [Quick start](#-quick-start) · [API](#-api-reference) · [Docs](#-documentation)
+[Problem](#-problem) · [Solution](#-solution) · [Architecture](#-system-architecture) · [Safety](#-safety-model-loto-gate) · [CMMS](#-live-cmms-integration-maintainx) · [Roles & data](#-roles--data) · [Quick start](#-quick-start) · [Docs](#-documentation) · [License](#-license-apache-20)
 
 </div>
 
@@ -46,6 +48,7 @@ Machine Doctor is a **hands-free, interruptible voice + camera copilot**:
 |---|---|---|
 | 🎙️ | **Gemini Live voice** | Native speech-to-speech (`gemini-3.8-live`) with instant barge-in; text fallback if no mic |
 | 🌐 | **10 language modes + Auto** | `ta`, `ta-en`, `en`, `hi`, `hi-en`, `te`, `bn`, `ml`, `kn`, `or` — replies in the technician's language, CMMS records always in English |
+| 🔐 | **Language lock & drift monitor** | Replies stay in the selected language across tool calls; drift is detected, corrected and counted on the Supervisor dashboard |
 | 🔒 | **Server-enforced LOTO gate** | `FIX` / `CLOSEOUT` / `DEBRIEF` locked until E-stop, main isolator OFF, padlock + danger tag are confirmed |
 | 🗣️ | **Read-back + single yes** | Every CMMS write is read back aloud and needs one explicit confirmation (args hash checked server-side) |
 | 🛡️ | **Multilingual safety monitor** | Scans agent output in 7 Indic scripts + English and intercepts repair instructions before LOTO |
@@ -231,7 +234,7 @@ Seed the demo machines and parts into a MaintainX org once: `npx tsx scripts/cmm
 | **CMMS** | MaintainX REST API v1 (pluggable `CmmsAdapter`, mock fallback) |
 | **Observability** | Structured JSON logging, Google Cloud Logging, Cloud Monitoring log-based metrics |
 | **Deploy** | Docker (`node:22-slim`), Google Cloud Run (`deploy.sh`), Secret Manager |
-| **Quality** | Vitest (50 tests / 7 files), `tsc --noEmit`, runtime `/api/selftest` |
+| **Quality** | Vitest (54 tests / 8 files), `tsc --noEmit`, runtime `/api/selftest` |
 
 ---
 
@@ -330,7 +333,7 @@ Open the app, pick a language, tap **Start call** and say *"VMC-2 alarm 2001"*.
 
 ```bash
 npm run lint     # tsc --noEmit
-npm test         # Vitest — 50 tests across 7 files
+npm test         # Vitest — 54 tests across 8 files
 npm run build    # production build
 curl http://localhost:3000/api/selftest
 ```
@@ -340,6 +343,7 @@ curl http://localhost:3000/api/selftest
 | `guard.test.ts` | LOTO gate, read-back, multilingual intents, safety monitor, loop breaker |
 | `cmms.test.ts` | MaintainX adapter mapping, timeout fallback, outbox, idempotency |
 | `flow.test.ts` | End-to-end diagnose → LOTO → work order flow |
+| `language.test.ts` | Language lock reminders, Auto language detection, drift monitor |
 | `rag.test.ts` · `documents.test.ts` | Retrieval ranking, citations, document parsing |
 | `metrics_noise.test.ts` · `store.test.ts` | Noise-condition latency stats, seed store |
 
@@ -354,9 +358,19 @@ curl http://localhost:3000/api/selftest
 
 ---
 
+## 👥 Roles & data
+
+- **Knowledge & retrieval:** OEM manuals live in `data/knowledge/*.md` in this repo; `gemini-embedding-2` builds an in-memory hybrid vector index cached in `.cache/embeddings.json`.
+- **Runtime & CMMS:** `data/runtime/*.json` is ephemeral per container; **MaintainX** (`CMMS_PROVIDER=maintainx`) is the durable system of record for work orders and spare parts.
+- **Access roles:** **Technician** (hands-free voice/vision, LOTO gate, CMMS writes), **Supervisor** (read-only Mission Control dashboard, live LOTO tiles, drift counts, and metrics export), and **Admin** (`POST /api/admin/reset-demo` and `POST /api/manuals/upload` protected by `ADMIN_CODE`).
+- Full details and the Google Cloud production path (Firestore, Cloud Storage, Vertex AI Vector Search, IAP / Firebase Auth, Secret Manager): **[docs/DATA_AND_ACCESS.md](docs/DATA_AND_ACCESS.md)**.
+
+---
+
 ## 📚 Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — component deep dive and data flows
+- [docs/DATA_AND_ACCESS.md](docs/DATA_AND_ACCESS.md) — data stores, roles, and production GCP path
 - [docs/CMMS.md](docs/CMMS.md) — CMMS adapter, MaintainX mapping, resilience
 - [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) — log schema, metrics, queries
 - [docs/FEEDBACK_ALIGNMENT.md](docs/FEEDBACK_ALIGNMENT.md) — judges' feedback → changes
@@ -364,6 +378,12 @@ curl http://localhost:3000/api/selftest
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
 
 > **Data notice:** demo machines (`VMC-2`, `VMC-3`, `IM-1`), parts, work orders and manuals in `data/` are synthetic. Live MaintainX mode uses real MaintainX records.
+
+---
+
+## 📄 License: Apache-2.0
+
+Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE). Copyright 2026 Team Techno Crackers.
 
 ---
 

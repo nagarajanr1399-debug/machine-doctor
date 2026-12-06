@@ -1,7 +1,8 @@
 {
-  "name": "react-example",
+  "name": "machine-doctor",
   "private": true,
-  "version": "0.0.0",
+  "version": "5.1.0",
+  "description": "Multilingual voice + vision maintenance copilot for factory technicians (Gemini Live)",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

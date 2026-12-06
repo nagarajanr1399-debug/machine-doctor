@@ -10,7 +10,7 @@ Everything below is already implemented and tested (`docs/TEST_REPORT.md`). Your
 ## 1. The single prompt to paste into AI Studio Build (after importing this repo)
 
 ```
-You are working on the imported Machine Doctor repo. Read AI_STUDIO_HANDOFF.md, docs/FEEDBACK_ALIGNMENT.md,
+You are working on the imported Machine Doctor repo. Read docs/internal/AI_STUDIO_HANDOFF.md, docs/FEEDBACK_ALIGNMENT.md,
 docs/CMMS.md, docs/OBSERVABILITY.md and docs/TEST_REPORT.md first. The code is complete and tested.
 Do NOT rewrite, rename, restructure or "simplify" any of: server/cmms/*, server/log.ts, server/metrics.ts,
 server/rag.ts, server/guard.ts, server/tools.ts, src/lib/micChain.ts, public/pcm-capture-worklet.js.
@@ -24,7 +24,7 @@ Tasks:
 3. Start the app and open /api/selftest. All checks must pass. Then open /api/cmms/status and confirm the provider.
 4. Confirm the header shows the "RNNoise ON" button and the "Factory noise" button, and that the microphone
    AudioContext runs at 48 kHz (required by RNNoise).
-5. Report back: the results of steps 1-4 and anything that did not match AI_STUDIO_HANDOFF.md section 3.
+5. Report back: the results of steps 1-4 and anything that did not match docs/internal/AI_STUDIO_HANDOFF.md section 3.
 ```
 
 ## 2. Setup in AI Studio
@@ -36,8 +36,8 @@ Tasks:
 ## 3. Acceptance benchmarks (all must be true before recording)
 | # | Criterion | How to check | Target |
 |---|---|---|---|
-| A1 | Build health | `npm run lint && npm test && npm run build` | 0 errors, all tests pass (47) |
-| A2 | Self-test | `/api/selftest` | 10/10 pass |
+| A1 | Build health | `npm run lint && npm test && npm run build` | 0 errors, all tests pass (54) |
+| A2 | Self-test | `/api/selftest` | 11/11 pass |
 | A3 | RNNoise active | Header shows **RNNoise ON** (not N/A); console has no `[micChain]` warning | ON |
 | A4 | Noise really reaches the model | Factory noise ON → mic level meter moves even when silent | yes |
 | A5 | Sub-second reply under noise | `/api/metrics/export?format=md` → "Factory noise, RNNoise" row | p50 < 1000 ms, ≥ 5 turns |
