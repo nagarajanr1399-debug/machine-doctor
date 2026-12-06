@@ -2,7 +2,6 @@ import { FunctionResponseScheduling, LiveServerMessage, Modality, Session } from
 import { errMessage, log } from "./log.ts";
 import { WebSocket } from "ws";
 import {
-  detectUnicodeLanguage,
   getLanguageMeta,
   LanguageCode,
   LanguagePreference,
@@ -16,7 +15,17 @@ import {
   SessionGuard,
 } from "./guard.ts";
 import { LatencySource, metricsBus } from "./metrics.ts";
-import { getLanguageCard, getStageCard, SessionStage, SYSTEM_PROMPT } from "./prompts.ts";
+import {
+  checkLanguageDrift,
+  detectAutoLanguage,
+  getLanguageCard,
+  getLanguageReminder,
+  getReplyLanguageDescription,
+  getReplyLanguageInstruction,
+  getStageCard,
+  SessionStage,
+  SYSTEM_PROMPT,
+} from "./prompts.ts";
 import { store } from "./store.ts";
 import { executeToolCall, TOOL_DECLARATIONS } from "./tools.ts";
 
@@ -127,6 +136,7 @@ export class LiveBridgeSession {
 
   async start() {
     metricsBus.startSession(this.sessionId, this.language);
+    this.syncMachineTelemetry();
     this.attachClientHandlers();
     this.sendToClient({
       type: "session_ready",
@@ -232,9 +242,20 @@ export class LiveBridgeSession {
     }
   }
 
+  private syncMachineTelemetry() {
+    const c = this.guard.lotoChecklist;
+    const lotoCount = (c.estop ? 1 : 0) + (c.isolatorOff ? 1 : 0) + (c.lockAndTag ? 1 : 0);
+    metricsBus.updateMachineState(this.sessionId, {
+      machineId: this.machineId,
+      alarmCode: this.alarmCode || null,
+      lotoCount,
+      lotoConfirmed: this.guard.lotoConfirmed,
+    });
+  }
+
   private detectAutoLanguageIfNeeded(text: string) {
     if (this.language !== "auto") return;
-    const detected = detectUnicodeLanguage(text);
+    const detected = detectAutoLanguage(text, this.lastDetectedAutoLang);
     if (detected && detected !== this.lastDetectedAutoLang) {
       this.lastDetectedAutoLang = detected;
       this.injectLanguageCard(detected);
@@ -254,11 +275,14 @@ export class LiveBridgeSession {
     if (!isOverlay) {
       this.stage = stage;
     }
-    const card = getStageCard(stage, {
-      machineId: this.machineId,
-      alarmCode: this.alarmCode,
-      lotoConfirmed: this.guard.lotoConfirmed,
-    });
+    const card =
+      getStageCard(stage, {
+        machineId: this.machineId,
+        alarmCode: this.alarmCode,
+        lotoConfirmed: this.guard.lotoConfirmed,
+      }) +
+      "\n" +
+      getLanguageReminder(this.language, this.lastDetectedAutoLang);
     try {
       this.session.sendClientContent({
         turns: [{ role: "user", parts: [{ text: card }] }],
@@ -273,6 +297,7 @@ export class LiveBridgeSession {
       this.guard.lotoConfirmed,
       this.guard.refusalCount
     );
+    this.syncMachineTelemetry();
     this.sendToClient({
       type: "stage",
       stage: this.stage,
@@ -286,9 +311,10 @@ export class LiveBridgeSession {
   private injectLotoSyncCard() {
     if (!this.session || this.isClosing) return;
     const machine = this.machineId || "the machine";
-    const text = this.guard.lotoConfirmed
+    const baseText = this.guard.lotoConfirmed
       ? `[SERVER STATE] LOTO for ${machine}: CONFIRMED.`
       : `[SERVER STATE] LOTO for ${machine}: NOT CONFIRMED. Any earlier "LOTO confirmed" in this conversation is VOID. Give no physical step until the server says CONFIRMED.`;
+    const text = `${baseText}\n${getLanguageReminder(this.language, this.lastDetectedAutoLang)}`;
     try {
       this.session.sendClientContent({
         turns: [{ role: "user", parts: [{ text }] }],
@@ -315,6 +341,7 @@ export class LiveBridgeSession {
 
     if (changed) {
       this.guard.resetLoto();
+      this.alarmCode = undefined;
       this.escalatedOverlay = false;
       this.sendToClient({
         type: "machine_changed",
@@ -341,6 +368,7 @@ export class LiveBridgeSession {
     const alarmMatch = /\b(2001|2002|2003|2004|3010|3011)\b/.exec(text);
     if (alarmMatch) {
       this.alarmCode = alarmMatch[1];
+      this.syncMachineTelemetry();
     }
   }
 
@@ -362,6 +390,7 @@ export class LiveBridgeSession {
         this.guard.lotoConfirmed,
         this.guard.refusalCount
       );
+      this.syncMachineTelemetry();
     }
 
     if (guardUpdate.lotoJustConfirmed) {
@@ -405,8 +434,16 @@ export class LiveBridgeSession {
     if (serverContent?.interrupted) {
       this.guard.resetTurnToolLoop();
       this.firstAudioEmittedForTurn = false;
-      this.lastUserSpeechEndAt = null;
-      this.speechEndSource = null;
+      // The interruption is usually caused by the turn that just started (typed text or client VAD
+      // speech_end): keep its start time, or that turn's latency is never recorded.
+      const freshTurnStart =
+        this.lastUserSpeechEndAt !== null &&
+        (this.speechEndSource === "text" || this.speechEndSource === "client_vad") &&
+        Date.now() - this.lastUserSpeechEndAt < 5000;
+      if (!freshTurnStart) {
+        this.lastUserSpeechEndAt = null;
+        this.speechEndSource = null;
+      }
       this.safetyTriggeredThisTurn = false;
       this.outputTranscriptBuffer = "";
       this.sendToClient({ type: "interrupted" });
@@ -455,7 +492,7 @@ export class LiveBridgeSession {
                   role: "user",
                   parts: [
                     {
-                      text: `[SAFETY OVERRIDE] Server: LOTO is NOT confirmed for ${machine}. Stop giving physical steps. Ask the technician to do E-stop, isolator OFF, lock and tag, and say 'LOTO done'.`,
+                      text: `[SAFETY OVERRIDE] Server: LOTO is NOT confirmed for ${machine}. Stop giving physical steps. Ask the technician to do E-stop, isolator OFF, lock and tag, and say 'LOTO done'.\n${getLanguageReminder(this.language, this.lastDetectedAutoLang)}`,
                     },
                   ],
                 },
@@ -586,12 +623,40 @@ export class LiveBridgeSession {
                   role: "user",
                   parts: [
                     {
-                      text: `[SERVER] The technician said LOTO is done before you finished listing the LOTO steps. Ask once in the technician's current language whether E-stop, main isolator OFF, and lock & tag are all completed, and ask them to confirm yes.`,
+                      text: `[SERVER] The technician said LOTO is done before you finished listing the LOTO steps. Ask once in the technician's current language whether E-stop, main isolator OFF, and lock & tag are all completed, and ask them to confirm yes.\n${getLanguageReminder(this.language, this.lastDetectedAutoLang)}`,
                     },
                   ],
                 },
               ],
               turnComplete: true,
+            });
+          } catch {
+            // Ignore
+          }
+        }
+        // Output language drift monitor
+        const drift = checkLanguageDrift(this.language, finalAgentText, this.lastDetectedAutoLang);
+        if (drift.drifted && this.session) {
+          log.warn("language_drift", `Reply drifted to ${drift.detected} instead of ${drift.expected}`, {
+            sessionId: this.sessionId,
+            expected: drift.expected,
+            detected: drift.detected,
+          });
+          metricsBus.recordLanguageDrift(this.sessionId);
+          const langDesc = getReplyLanguageDescription(this.language, this.lastDetectedAutoLang);
+          try {
+            this.session.sendClientContent({
+              turns: [
+                {
+                  role: "user",
+                  parts: [
+                    {
+                      text: `[LANGUAGE CORRECTION] Your last reply was not in ${langDesc}. From now on reply ONLY in ${langDesc}.`,
+                    },
+                  ],
+                },
+              ],
+              turnComplete: false,
             });
           } catch {
             // Ignore
@@ -700,10 +765,15 @@ export class LiveBridgeSession {
             message: result.message,
           });
         }
+        const langInst = getReplyLanguageInstruction(this.language, this.lastDetectedAutoLang);
         functionResponses.push({
           id: fc.id,
           name,
-          response: result,
+          response: {
+            ...result,
+            reply_language: langInst.reply_language,
+            instruction: langInst.instruction,
+          },
           ...(nonBlockingTools.has(name)
             ? { scheduling: FunctionResponseScheduling.WHEN_IDLE }
             : {}),
@@ -808,7 +878,9 @@ export class LiveBridgeSession {
                   {
                     text:
                       "[PHOTO] Technician sent a photo of the machine or alarm screen. Read the alarm code, machine ID and any readings aloud in the technician's language, confirm with them, then continue the current stage. Keep at most 2 short sentences. Do not give physical steps unless the server says LOTO is CONFIRMED." +
-                      (msg.note ? " Note: " + msg.note : ""),
+                      (msg.note ? " Note: " + msg.note : "") +
+                      "\n" +
+                      getLanguageReminder(this.language, this.lastDetectedAutoLang),
                   },
                 ],
               },
@@ -849,6 +921,7 @@ export class LiveBridgeSession {
             this.guard.lotoConfirmed,
             this.guard.refusalCount
           );
+          this.syncMachineTelemetry();
           if (res.lotoJustConfirmed && this.stage === "DIAGNOSE") {
             this.escalatedOverlay = false;
             this.injectStageCard("FIX");
@@ -885,7 +958,7 @@ export class LiveBridgeSession {
                 role: "user",
                 parts: [
                   {
-                    text: `[DOCUMENT] ${fileName}: ${summary}. Use this as context, cite it as "${fileName}, page N", and still prefer the official manuals for repair steps. Give a 1-2 sentence spoken summary in the technician's language.`,
+                    text: `[DOCUMENT] ${fileName}: ${summary}. Use this as context, cite it as "${fileName}, page N", and still prefer the official manuals for repair steps. Give a 1-2 sentence spoken summary in the technician's language.\n${getLanguageReminder(this.language, this.lastDetectedAutoLang)}`,
                   },
                 ],
               },

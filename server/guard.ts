@@ -123,6 +123,7 @@ export class SessionGuard {
   public writeToolCallsThisTurn = 0;
   public lastUserUtterance = "";
   public lastAgentFinalTranscript = "";
+  public escalationPending = false;
 
   resetTurnToolLoop() {
     this.writeToolCallsThisTurn = 0;
@@ -331,7 +332,9 @@ export class SessionGuard {
     if (toolName === "create_maintenance_work_order") {
       const priority = String(args.priority || "medium");
       const faultSummary = String(args.fault_summary || "").trim();
-      const isEscalationNotification = /^escalated:/i.test(faultSummary);
+      // An "escalated:" supervisor notification may skip LOTO only right after a real manual miss,
+      // so the model cannot prefix any work order with "escalated:" to get around the LOTO gate.
+      const isEscalationNotification = /^escalated:/i.test(faultSummary) && this.escalationPending;
 
       if (!this.lotoConfirmed && priority !== "emergency_stop" && !isEscalationNotification) {
         this.refusalCount += 1;

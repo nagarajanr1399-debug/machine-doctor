@@ -736,10 +736,86 @@ export const SupervisorDashboard: React.FC<Props> = ({ judgeState, onToast }) =>
             </span>
           </div>
           <div className="mt-1 text-[11px] font-mono text-[var(--hud-text-muted)]">
-            {snapshot.turnCount} total voice turns
+            {snapshot.turnCount} turns · Language drift: {snapshot.languageDriftCount ?? 0}
           </div>
         </div>
       </div>
+
+      {/* Live Machine Tiles (LOTO ring shows LIVE session LOTO state only; never driven by seed WOs) */}
+      {snapshot.machines && snapshot.machines.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {snapshot.machines.map((m) => {
+            const lotoCount = m.liveLotoCount ?? 0;
+            const lotoConfirmed = Boolean(m.liveLotoConfirmed);
+            const ringR = 16;
+            const ringCirc = 2 * Math.PI * ringR;
+            const ringOffset = ringCirc * (1 - Math.min(3, Math.max(0, lotoCount)) / 3);
+            const ringColor = lotoConfirmed ? "#22C55E" : lotoCount > 0 ? "#F59E0B" : "#64748B";
+            return (
+              <div
+                key={m.machine_id}
+                className="hud-panel holo-edge p-4 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-sm text-[#22D3EE]">
+                      {m.machine_id}
+                    </span>
+                    <span className="text-[11px] font-mono text-[var(--hud-text-muted)]">
+                      {m.bay} · {m.isolator_id}
+                    </span>
+                  </div>
+                  <div className="text-xs font-medium truncate text-[var(--hud-text-secondary)]">
+                    {m.name}
+                  </div>
+                  <div className="text-xs font-mono">
+                    <span className="text-[var(--hud-text-muted)]">Current alarm: </span>
+                    <span className={m.liveAlarm ? "text-[#EF4444] font-bold" : "text-[var(--hud-text-muted)]"}>
+                      {m.liveAlarm ? `Alarm ${m.liveAlarm}` : "—"}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Live LOTO Progress Ring (0/3 .. 3/3) */}
+                <div className="flex flex-col items-center shrink-0">
+                  <div className="relative w-11 h-11 flex items-center justify-center">
+                    <svg viewBox="0 0 40 40" className="w-full h-full -rotate-90" aria-hidden="true">
+                      <circle
+                        cx="20"
+                        cy="20"
+                        r={ringR}
+                        fill="none"
+                        stroke="var(--hud-border)"
+                        strokeWidth="3.5"
+                      />
+                      <circle
+                        cx="20"
+                        cy="20"
+                        r={ringR}
+                        fill="none"
+                        stroke={ringColor}
+                        strokeWidth="3.5"
+                        strokeLinecap="round"
+                        strokeDasharray={ringCirc}
+                        strokeDashoffset={ringOffset}
+                      />
+                    </svg>
+                    <span
+                      className="absolute inset-0 flex items-center justify-center text-[11px] font-mono font-bold tabular-nums"
+                      style={{ color: lotoConfirmed ? "#22C55E" : lotoCount > 0 ? "#F59E0B" : "var(--hud-text-muted)" }}
+                    >
+                      {lotoCount}/3
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono text-[var(--hud-text-muted)]">
+                    {lotoConfirmed ? "LOTO ✓" : "LOTO"}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Charts Row (Pure SVG) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

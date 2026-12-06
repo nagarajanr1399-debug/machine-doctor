@@ -116,6 +116,21 @@ export interface SessionSummary {
   tokens: TokenBreakdown;
   lotoConfirmed: boolean;
   refusals: number;
+  languageDriftCount?: number;
+}
+
+export interface MachineSnapshot {
+  machine_id: string;
+  name: string;
+  model: string;
+  bay: string;
+  power: string;
+  isolator_id: string;
+  manual_doc_id: string;
+  status: string;
+  liveLotoCount?: number;
+  liveLotoConfirmed?: boolean;
+  liveAlarm?: string | null;
 }
 
 export interface TurnLatencySample {
@@ -137,6 +152,7 @@ export interface DashboardSnapshot {
   visionReplyP50Ms?: number;
   visionTurnCount?: number;
   turnCount: number;
+  languageDriftCount?: number;
   totalCostInr: number;
   avgCostInr?: number;
   sessions: SessionSummary[];
@@ -145,6 +161,7 @@ export interface DashboardSnapshot {
   escalations: EscalationEvent[];
   debriefs: DebriefRecord[];
   parts: SparePartRecord[];
+  machines?: MachineSnapshot[];
   recentLatencies?: TurnLatencySample[];
 }
 

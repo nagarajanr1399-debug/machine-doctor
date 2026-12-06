@@ -54,6 +54,7 @@ async function startServer() {
       textModel: CONFIG.textModel,
       backend: getBackendMode(),
       requiresAccessCode: Boolean(CONFIG.demoAccessCode),
+      requiresAdminCode: Boolean(CONFIG.adminCode),
       chunks: ragEngine.getChunkCount(),
       knowledgeStats: ragEngine.getKnowledgeStats(),
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
@@ -239,6 +240,13 @@ async function startServer() {
 
   // Knowledge Lab manual uploader (C2) — extracts [[PAGE n]] chunks, embeds & persists
   app.post("/api/manuals/upload", async (req, res) => {
+    if (CONFIG.adminCode) {
+      const provided = String(req.header("x-admin-code") || "").trim();
+      if (provided !== CONFIG.adminCode) {
+        res.status(401).json({ error: "Invalid or missing x-admin-code header." });
+        return;
+      }
+    }
     const start = Date.now();
     const body = (req.body || {}) as {
       fileName?: string;

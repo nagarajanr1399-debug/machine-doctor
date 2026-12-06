@@ -92,6 +92,16 @@ export const ManualsAndTests: React.FC = () => {
   const [embedModel, setEmbedModel] = useState("gemini-embedding-2");
   const [stats, setStats] = useState<KnowledgeStats | null>(null);
   const [docs, setDocs] = useState<KnowledgeDocItem[]>([]);
+  const [requiresAdminCode, setRequiresAdminCode] = useState(false);
+  const [adminCode, setAdminCode] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem("md_admin_code") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [showAdminPrompt, setShowAdminPrompt] = useState(false);
+  const [pendingUploadFile, setPendingUploadFile] = useState<File | null>(null);
   const [uploadingManual, setUploadingManual] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const manualUploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -99,6 +109,16 @@ export const ManualsAndTests: React.FC = () => {
   const [selfTest, setSelfTest] = useState<SelfTestResult | null>(null);
   const [revealedCount, setRevealedCount] = useState(0);
   const [testing, setTesting] = useState(false);
+
+  const saveAdminCode = (code: string) => {
+    setAdminCode(code);
+    try {
+      if (code) sessionStorage.setItem("md_admin_code", code);
+      else sessionStorage.removeItem("md_admin_code");
+    } catch {
+      // ignore
+    }
+  };
 
   const loadKnowledgeList = () => {
     void fetch("/api/manuals/list")
@@ -114,11 +134,25 @@ export const ManualsAndTests: React.FC = () => {
 
   useEffect(() => {
     loadKnowledgeList();
+    void fetch("/api/health")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h) => {
+        if (h?.requiresAdminCode) {
+          setRequiresAdminCode(true);
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
-  const handleManualUpload = async (file: File) => {
+  const handleManualUpload = async (file: File, codeOverride?: string) => {
     if (file.size > 15 * 1024 * 1024) {
       setUploadNotice({ ok: false, text: "File exceeds 15 MB maximum limit." });
+      return;
+    }
+    const effectiveCode = (codeOverride ?? adminCode).trim();
+    if (requiresAdminCode && !effectiveCode) {
+      setPendingUploadFile(file);
+      setShowAdminPrompt(true);
       return;
     }
     setUploadingManual(true);
@@ -135,9 +169,14 @@ export const ManualsAndTests: React.FC = () => {
         reader.readAsDataURL(file);
       });
 
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (effectiveCode) {
+        headers["x-admin-code"] = effectiveCode;
+      }
+
       const res = await fetch("/api/manuals/upload", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           fileName: file.name,
           mimeType: file.type,
@@ -145,9 +184,17 @@ export const ManualsAndTests: React.FC = () => {
         }),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        setRequiresAdminCode(true);
+        setPendingUploadFile(file);
+        setShowAdminPrompt(true);
+        throw new Error(data.error || "Admin code required to upload manuals.");
+      }
       if (!res.ok) {
         throw new Error(data.error || "Failed to index manual");
       }
+      setShowAdminPrompt(false);
+      setPendingUploadFile(null);
       if (data.knowledgeStats) setStats(data.knowledgeStats);
       if (Array.isArray(data.docs)) setDocs(data.docs);
       setUploadNotice({
@@ -389,7 +436,13 @@ export const ManualsAndTests: React.FC = () => {
                 <button
                   type="button"
                   disabled={uploadingManual}
-                  onClick={() => manualUploadInputRef.current?.click()}
+                  onClick={() => {
+                    if (requiresAdminCode && !adminCode.trim()) {
+                      setShowAdminPrompt(true);
+                      return;
+                    }
+                    manualUploadInputRef.current?.click();
+                  }}
                   className="hud-btn min-h-[38px] px-3 py-1.5 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
                 >
                   {uploadingManual ? (
@@ -411,6 +464,39 @@ export const ManualsAndTests: React.FC = () => {
                   }}
                 />
               </div>
+
+              {showAdminPrompt && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const clean = adminCode.trim();
+                    saveAdminCode(clean);
+                    setShowAdminPrompt(false);
+                    if (pendingUploadFile && clean) {
+                      const fileToUpload = pendingUploadFile;
+                      setPendingUploadFile(null);
+                      void handleManualUpload(fileToUpload, clean);
+                    } else if (clean) {
+                      manualUploadInputRef.current?.click();
+                    }
+                  }}
+                  className="rounded-xl border border-[#F59E0B]/55 bg-[#F59E0B]/10 p-2.5 flex items-center gap-2"
+                >
+                  <input
+                    type="password"
+                    value={adminCode}
+                    onChange={(e) => saveAdminCode(e.target.value)}
+                    placeholder="Admin code (x-admin-code)…"
+                    className="flex-1 min-h-[36px] px-2.5 py-1 rounded-lg border border-[var(--hud-border-strong)] bg-[var(--hud-input-bg)] text-xs font-mono"
+                  />
+                  <button
+                    type="submit"
+                    className="hud-btn min-h-[36px] px-3 py-1 rounded-lg bg-[#F59E0B] text-[#07090D] text-xs font-bold shrink-0"
+                  >
+                    Unlock
+                  </button>
+                </form>
+              )}
 
               {uploadNotice && (
                 <div

@@ -1,4 +1,10 @@
-import { getLanguageMeta, LanguagePreference } from "../src/i18n/languages.ts";
+import {
+  detectUnicodeLanguage,
+  getLanguageMeta,
+  LanguageCode,
+  LanguagePreference,
+} from "../src/i18n/languages.ts";
+import { INTENT_LEXICONS } from "./intents.ts";
 
 export type SessionStage = "DIAGNOSE" | "FIX" | "CLOSEOUT" | "DEBRIEF" | "ESCALATE";
 
@@ -11,6 +17,347 @@ SAFETY FIRST: Before any physical step, give LOTO steps (E-stop, isolator OFF, l
 GROUNDING: For any technical answer call search_machine_manuals using a short English query. Use only what it returns and cite manual name AND page. If no_match, say plainly in the technician's language you do not know, will not guess, and offer supervisor escalation.
 
 ACTING: Check spare parts with check_spare_parts_inventory. Before create_maintenance_work_order or ingest_technician_debrief, first call with user_confirmed=false, read back aloud, wait for yes, then call with the same English arguments and user_confirmed=true. Stop at once if interrupted.`;
+
+export function getReplyLanguageDescription(
+  pref: LanguagePreference,
+  detectedAutoLang?: LanguageCode | null
+): string {
+  if (pref === "auto") {
+    const currentLabel = detectedAutoLang
+      ? getLanguageMeta(detectedAutoLang).englishName
+      : "Tanglish";
+    return `the language of the technician's last utterance (current: ${currentLabel})`;
+  }
+  if (pref === "ta-en") return "Tamil in English letters";
+  if (pref === "hi-en") return "Hindi in English letters";
+  if (pref === "en") return "concise shop-floor English";
+  const meta = getLanguageMeta(pref);
+  return `${meta.englishName} (${meta.script} script)`;
+}
+
+export function getLanguageReminder(
+  pref: LanguagePreference,
+  detectedAutoLang?: LanguageCode | null
+): string {
+  const desc = getReplyLanguageDescription(pref, detectedAutoLang);
+  return `[LANGUAGE LOCK] Reply ONLY in ${desc} — even if the technician mixes English or the context is English. Keep IDs, alarm codes, part numbers, manual names in English letters.`;
+}
+
+export function getReplyLanguageInstruction(
+  pref: LanguagePreference,
+  detectedAutoLang?: LanguageCode | null
+): { reply_language: string; instruction: string } {
+  const effective: LanguagePreference =
+    pref === "auto" && detectedAutoLang ? detectedAutoLang : pref;
+  const reply_language = getReplyLanguageDescription(effective, detectedAutoLang);
+  const instruction =
+    effective === "en"
+      ? "Speak the result in concise shop-floor English."
+      : `Speak the result in ${reply_language}; do not switch to English.`;
+  return { reply_language, instruction };
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractLatinTerms(terms: string[]): string[] {
+  const out = new Set<string>();
+  for (const t of terms) {
+    if (/[a-zA-Z]/.test(t)) {
+      out.add(t.toLowerCase());
+      for (const tok of t.toLowerCase().split(/\s+/)) {
+        if (tok.length >= 2 && /[a-z]/.test(tok) && tok !== "ok" && tok !== "lock" && tok !== "tag" && tok !== "and") {
+          out.add(tok);
+        }
+      }
+    }
+  }
+  return Array.from(out);
+}
+
+const TANGLISH_MARKERS = Array.from(
+  new Set([
+    ...extractLatinTerms([
+      ...INTENT_LEXICONS.ta.writeConfirmYes,
+      ...INTENT_LEXICONS.ta.noOrCorrection,
+      ...INTENT_LEXICONS.ta.lotoDone,
+    ]),
+    "la",
+    "ku",
+    "enna",
+    "irukku",
+    "irukka",
+    "irundha",
+    "irundhadhu",
+    "pannanum",
+    "pannunga",
+    "pannalama",
+    "panniyachu",
+    "pannalam",
+    "varudhu",
+    "vandhudhu",
+    "vandhurukku",
+    "sollunga",
+    "solren",
+    "sollattuma",
+    "illa",
+    "illai",
+    "aama",
+    "aamam",
+    "sari",
+    "seri",
+    "mudinjidhu",
+    "mudinjidha",
+    "mudinjiduchu",
+    "mudichitu",
+    "modhala",
+    "pottachu",
+    "podunga",
+    "podalama",
+    "vendam",
+    "maathu",
+    "maatthu",
+    "paarunga",
+    "paarkalam",
+    "paarkuren",
+    "aagala",
+    "aagiduchu",
+    "appuram",
+    "appram",
+    "adhu",
+    "idhu",
+    "idha",
+    "konjam",
+    "theriyala",
+    "theriyum",
+    "maatten",
+    "kettukonga",
+    "padinga",
+    "kudukuren",
+    "panna",
+    "pannitu",
+    "panni",
+    "galatti",
+  ])
+);
+
+const HINGLISH_MARKERS = Array.from(
+  new Set([
+    ...extractLatinTerms([
+      ...INTENT_LEXICONS.hi.writeConfirmYes,
+      ...INTENT_LEXICONS.hi.noOrCorrection,
+      ...INTENT_LEXICONS.hi.lotoDone,
+    ]),
+    "hai",
+    "hain",
+    "kya",
+    "karo",
+    "karein",
+    "kijiye",
+    "karna",
+    "nahi",
+    "nahin",
+    "haan",
+    "han",
+    "mein",
+    "raha",
+    "rahi",
+    "rahe",
+    "chahiye",
+    "theek",
+    "thik",
+    "ruko",
+    "galat",
+    "badlo",
+    "lekin",
+    "magar",
+    "hogaya",
+    "kardiya",
+    "boliye",
+    "bataiye",
+    "batao",
+    "dekhiye",
+    "dekho",
+    "dabaiye",
+    "lagaiye",
+    "kholiye",
+    "kholo",
+    "pehle",
+    "pahle",
+    "abhi",
+    "uske",
+    "iske",
+    "chalu",
+    "aap",
+    "samjha",
+    "kahan",
+    "kaise",
+    "kyun",
+    "iska",
+    "uska",
+    "wala",
+    "wali",
+    "aaya",
+  ])
+);
+
+const TANGLISH_WORD_RE = new RegExp(
+  `(?:^|[\\s,.;:!?'\\"()\\-/])(${TANGLISH_MARKERS.map(escapeRegExp).join("|")})(?=$|[\\s,.;:!?'\\"()\\-/])`,
+  "gi"
+);
+
+const HINGLISH_WORD_RE = new RegExp(
+  `(?:^|[\\s,.;:!?'\\"()\\-/])(${HINGLISH_MARKERS.map(escapeRegExp).join("|")})(?=$|[\\s,.;:!?'\\"()\\-/])`,
+  "gi"
+);
+
+function countMarkerMatches(text: string, re: RegExp): number {
+  re.lastIndex = 0;
+  let count = 0;
+  while (re.exec(text) !== null) {
+    count += 1;
+  }
+  return count;
+}
+
+function stripTechnicalTokens(text: string): string {
+  return text
+    .replace(/\b(?:VMC|IM|WO|DBR|ISO)[-\s]*[A-Z0-9]+\b/gi, " ")
+    .replace(/\bSP-[A-Z0-9-]+\b/gi, " ")
+    .replace(/\b(?:ACME-VMC-850|APEX-IM-150)\b/gi, " ")
+    .replace(/\b(?:Alarm|Manual|page|p\.)\s*\d*\b/gi, " ")
+    .replace(/\d+/g, " ");
+}
+
+export function detectAutoLanguage(
+  text: string,
+  previousLang?: LanguageCode | null
+): LanguageCode | null {
+  const trimmed = text.trim();
+  if (!trimmed) return previousLang ?? null;
+
+  const unicode = detectUnicodeLanguage(trimmed);
+  if (unicode) return unicode;
+
+  const taScore = countMarkerMatches(trimmed, TANGLISH_WORD_RE);
+  const hiScore = countMarkerMatches(trimmed, HINGLISH_WORD_RE);
+
+  if (taScore > 0 && taScore >= hiScore) return "ta-en";
+  if (hiScore > 0 && hiScore > taScore) return "hi-en";
+
+  const stripped = stripTechnicalTokens(trimmed);
+  const latinWords = stripped.match(/[a-zA-Z]{2,}/g) || [];
+  if (latinWords.length === 0) {
+    return previousLang ?? null;
+  }
+
+  // Remember previous non-English language on single English words or brief technical phrases
+  if (previousLang && previousLang !== "en" && latinWords.length <= 3) {
+    return previousLang;
+  }
+
+  return "en";
+}
+
+const SCRIPT_BLOCK_RES: Record<
+  Exclude<LanguageCode, "ta-en" | "hi-en" | "en">,
+  RegExp
+> = {
+  ta: /[\u0B80-\u0BFF]/g,
+  hi: /[\u0900-\u097F]/g,
+  te: /[\u0C00-\u0C7F]/g,
+  bn: /[\u0980-\u09FF]/g,
+  ml: /[\u0D00-\u0D7F]/g,
+  kn: /[\u0C80-\u0CFF]/g,
+  or: /[\u0B00-\u0B7F]/g,
+};
+
+export interface LanguageDriftResult {
+  drifted: boolean;
+  expected: LanguageCode;
+  detected: string;
+  ratio?: number;
+}
+
+export function checkLanguageDrift(
+  pref: LanguagePreference,
+  transcript: string,
+  detectedAutoLang?: LanguageCode | null
+): LanguageDriftResult {
+  const expected: LanguageCode =
+    pref === "auto" ? detectedAutoLang || "ta-en" : pref;
+
+  if (pref === "auto" && !detectedAutoLang) {
+    return { drifted: false, expected, detected: "unknown" };
+  }
+
+  const cleaned = stripTechnicalTokens(transcript);
+  const allLetters = cleaned.match(/\p{L}/gu) || [];
+  if (allLetters.length < 6) {
+    return { drifted: false, expected, detected: expected };
+  }
+
+  if (expected in SCRIPT_BLOCK_RES) {
+    const blockRe =
+      SCRIPT_BLOCK_RES[expected as keyof typeof SCRIPT_BLOCK_RES];
+    const scriptMatches = cleaned.match(blockRe) || [];
+    const ratio = scriptMatches.length / allLetters.length;
+    if (ratio < 0.3) {
+      const detectedUnicode = detectUnicodeLanguage(cleaned);
+      const detected =
+        detectedUnicode ||
+        (countMarkerMatches(cleaned, TANGLISH_WORD_RE) > 0
+          ? "ta-en"
+          : countMarkerMatches(cleaned, HINGLISH_WORD_RE) > 0
+          ? "hi-en"
+          : "en");
+      return { drifted: true, expected, detected, ratio };
+    }
+    return { drifted: false, expected, detected: expected, ratio };
+  }
+
+  if (expected === "ta-en" || expected === "hi-en") {
+    const unicode = detectUnicodeLanguage(cleaned);
+    if (unicode) {
+      const blockMatches = cleaned.match(
+        SCRIPT_BLOCK_RES[unicode as keyof typeof SCRIPT_BLOCK_RES]
+      ) || [];
+      if (blockMatches.length / allLetters.length >= 0.3) {
+        return { drifted: true, expected, detected: unicode };
+      }
+    }
+    const taHits = countMarkerMatches(transcript, TANGLISH_WORD_RE);
+    const hiHits = countMarkerMatches(transcript, HINGLISH_WORD_RE);
+    if (expected === "ta-en" && taHits === 0) {
+      return {
+        drifted: true,
+        expected,
+        detected: hiHits > 0 ? "hi-en" : "en",
+      };
+    }
+    if (expected === "hi-en" && hiHits === 0) {
+      return {
+        drifted: true,
+        expected,
+        detected: taHits > 0 ? "ta-en" : "en",
+      };
+    }
+    return { drifted: false, expected, detected: expected };
+  }
+
+  // Expected "en": drift only if output uses a non-Latin Indic script >= 30%
+  const unicode = detectUnicodeLanguage(cleaned);
+  if (unicode) {
+    const blockMatches = cleaned.match(
+      SCRIPT_BLOCK_RES[unicode as keyof typeof SCRIPT_BLOCK_RES]
+    ) || [];
+    if (blockMatches.length / allLetters.length >= 0.3) {
+      return { drifted: true, expected: "en", detected: unicode };
+    }
+  }
+  return { drifted: false, expected: "en", detected: "en" };
+}
 
 export function getLanguageCard(pref: LanguagePreference): string {
   if (pref === "auto") {

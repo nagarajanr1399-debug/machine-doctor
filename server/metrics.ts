@@ -49,6 +49,15 @@ export interface SessionSummary {
   tokens: TokenBreakdown;
   lotoConfirmed: boolean;
   refusals: number;
+  languageDriftCount?: number;
+}
+
+export interface LiveMachineState {
+  machineId: string;
+  alarmCode: string | null;
+  lotoCount: number;
+  lotoConfirmed: boolean;
+  sessionId: string;
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -60,7 +69,9 @@ function percentile(sorted: number[], p: number): number {
 class MetricsBus extends EventEmitter {
   private latencies: TurnLatencySample[] = [];
   private sessions = new Map<string, SessionSummary>();
-  private runtimeFile = path.resolve(process.cwd(), "data/runtime/metrics.json");
+  private liveSessionMachines = new Map<string, LiveMachineState>();
+  private languageDriftCount = 0;
+  private runtimeFile = path.resolve(process.env.MD_RUNTIME_DIR || path.join(process.cwd(), "data/runtime"), "metrics.json");
 
   constructor() {
     super();
@@ -73,6 +84,7 @@ class MetricsBus extends EventEmitter {
       const parsed = JSON.parse(fs.readFileSync(this.runtimeFile, "utf-8")) as {
         latencies?: TurnLatencySample[];
         sessions?: SessionSummary[];
+        languageDriftCount?: number;
       };
       if (Array.isArray(parsed.latencies)) {
         this.latencies = parsed.latencies;
@@ -81,6 +93,9 @@ class MetricsBus extends EventEmitter {
         for (const s of parsed.sessions) {
           this.sessions.set(s.sessionId, s);
         }
+      }
+      if (typeof parsed.languageDriftCount === "number") {
+        this.languageDriftCount = parsed.languageDriftCount;
       }
     } catch {
       // Ignore corrupt cache
@@ -97,6 +112,7 @@ class MetricsBus extends EventEmitter {
           {
             latencies: this.latencies.slice(0, 500),
             sessions: Array.from(this.sessions.values()).slice(-100),
+            languageDriftCount: this.languageDriftCount,
           },
           null,
           2
@@ -128,6 +144,7 @@ class MetricsBus extends EventEmitter {
       },
       lotoConfirmed: false,
       refusals: 0,
+      languageDriftCount: 0,
     };
     this.sessions.set(sessionId, summary);
     this.persistToDisk();
@@ -141,6 +158,36 @@ class MetricsBus extends EventEmitter {
     s.stage = stage;
     s.lotoConfirmed = lotoConfirmed;
     s.refusals = refusals;
+    this.persistToDisk();
+    this.emit("snapshot", this.getSnapshot());
+  }
+
+  updateMachineState(
+    sessionId: string,
+    state: {
+      machineId?: string;
+      alarmCode?: string | null;
+      lotoCount: number;
+      lotoConfirmed: boolean;
+    }
+  ) {
+    const machineId = (state.machineId || "VMC-2").toUpperCase();
+    this.liveSessionMachines.set(sessionId, {
+      sessionId,
+      machineId,
+      alarmCode: state.alarmCode || null,
+      lotoCount: state.lotoConfirmed ? 3 : Math.max(0, Math.min(3, state.lotoCount)),
+      lotoConfirmed: state.lotoConfirmed,
+    });
+    this.emit("snapshot", this.getSnapshot());
+  }
+
+  recordLanguageDrift(sessionId: string) {
+    this.languageDriftCount += 1;
+    const s = this.sessions.get(sessionId);
+    if (s) {
+      s.languageDriftCount = (s.languageDriftCount ?? 0) + 1;
+    }
     this.persistToDisk();
     this.emit("snapshot", this.getSnapshot());
   }
@@ -264,10 +311,13 @@ class MetricsBus extends EventEmitter {
   }
 
   endSession(sessionId: string) {
+    this.liveSessionMachines.delete(sessionId);
     const s = this.sessions.get(sessionId);
     if (s && !s.endedAt) {
       s.endedAt = new Date().toISOString();
       this.persistToDisk();
+      this.emit("snapshot", this.getSnapshot());
+    } else {
       this.emit("snapshot", this.getSnapshot());
     }
   }
@@ -299,6 +349,8 @@ class MetricsBus extends EventEmitter {
   resetMetrics() {
     this.latencies = [];
     this.sessions.clear();
+    this.liveSessionMachines.clear();
+    this.languageDriftCount = 0;
     try {
       if (fs.existsSync(this.runtimeFile)) {
         fs.unlinkSync(this.runtimeFile);
@@ -326,6 +378,24 @@ class MetricsBus extends EventEmitter {
     const avgCostInr =
       sessionsList.length > 0 ? Number((totalCostInr / sessionsList.length).toFixed(2)) : 0;
 
+    // Live machine LOTO + alarm comes strictly from active live sessions (never seed work orders)
+    const activeByMachine = new Map<string, LiveMachineState>();
+    for (const state of this.liveSessionMachines.values()) {
+      const sess = this.sessions.get(state.sessionId);
+      if (sess && !sess.endedAt) {
+        activeByMachine.set(state.machineId, state);
+      }
+    }
+    const machines = store.listMachines().map((m) => {
+      const live = activeByMachine.get(m.machine_id.toUpperCase());
+      return {
+        ...m,
+        liveLotoCount: live ? live.lotoCount : 0,
+        liveLotoConfirmed: live ? live.lotoConfirmed : false,
+        liveAlarm: live?.alarmCode ?? null,
+      };
+    });
+
     return {
       model: CONFIG.liveModel,
       embedModel: CONFIG.embedModel,
@@ -337,6 +407,7 @@ class MetricsBus extends EventEmitter {
       visionReplyP50Ms: percentile(photoSamples, 50),
       visionTurnCount: photoSamples.length,
       turnCount: allSamples.length,
+      languageDriftCount: this.languageDriftCount,
       noiseBreakdown: this.getNoiseBreakdown(),
       totalCostInr: Number(totalCostInr.toFixed(2)),
       avgCostInr,
@@ -346,7 +417,7 @@ class MetricsBus extends EventEmitter {
       escalations: store.listEscalations(),
       debriefs: store.listDebriefs(),
       parts: store.listParts(),
-      machines: store.listMachines(),
+      machines,
       recentLatencies: voiceLatencies.slice(0, 20),
     };
   }
@@ -422,6 +493,7 @@ class MetricsBus extends EventEmitter {
       `| No-tool reply p50 | ${snap.noToolP50Ms > 0 ? `${snap.noToolP50Ms} ms` : "TO MEASURE"} |`,
       `| Avg cost per call | ${snap.sessions.length > 0 ? `₹${snap.avgCostInr.toFixed(2)}` : "TO MEASURE"} |`,
       `| Total cost | ₹${snap.totalCostInr.toFixed(2)} |`,
+      `| Language drift events | ${snap.languageDriftCount} |`,
       ``,
       ...this.noiseLatencyTable(),
       `## Tool Latency`,

@@ -399,6 +399,8 @@ export const TechnicianCopilot: React.FC<Props> = ({
   const lastReadbackArgsRef = useRef<Record<string, unknown> | null>(null);
   const prevLotoConfirmedRef = useRef(false);
   const lastHandledTriggerRef = useRef(0);
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  const retryMicRef = useRef<() => Promise<void>>(async () => undefined);
 
   const pulseThinking = useCallback(() => {
     setIsThinkingActive(true);
@@ -606,6 +608,31 @@ export const TechnicianCopilot: React.FC<Props> = ({
     liveConnectedRef.current = false;
   }, [cleanupAudioInput]);
 
+  const releaseWakeLock = useCallback(() => {
+    if (wakeLockRef.current) {
+      const sentinel = wakeLockRef.current;
+      wakeLockRef.current = null;
+      void sentinel.release().catch(() => undefined);
+    }
+  }, []);
+
+  const acquireWakeLock = useCallback(async () => {
+    if (typeof navigator === "undefined" || !("wakeLock" in navigator) || wakeLockRef.current) {
+      return;
+    }
+    try {
+      const sentinel = await navigator.wakeLock.request("screen");
+      wakeLockRef.current = sentinel;
+      sentinel.addEventListener?.("release", () => {
+        if (wakeLockRef.current === sentinel) {
+          wakeLockRef.current = null;
+        }
+      });
+    } catch {
+      // Ignore if unsupported or document is hidden
+    }
+  }, []);
+
   const stopSession = useCallback(
     (isUserStop = true) => {
       if (isUserStop) {
@@ -617,6 +644,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
         }
         setReconnectLabel(null);
       }
+      releaseWakeLock();
       teardownAttempt();
       pendingTextQueueRef.current = [];
       pendingPhotoQueueRef.current = [];
@@ -628,18 +656,40 @@ export const TechnicianCopilot: React.FC<Props> = ({
       setFocusSheet(null);
       onSessionStateChange?.(false);
     },
-    [onSessionStateChange, teardownAttempt]
+    [onSessionStateChange, releaseWakeLock, teardownAttempt]
   );
+
+  useEffect(() => {
+    const handleVisibilityOrPageShow = () => {
+      if (document.visibilityState && document.visibilityState !== "visible") return;
+      if (inputAudioCtxRef.current && inputAudioCtxRef.current.state === "suspended") {
+        void inputAudioCtxRef.current.resume().catch(() => undefined);
+      }
+      if (playerRef.current) {
+        playerRef.current.prepareInUserGesture();
+      }
+      if (liveConnectedRef.current || connecting) {
+        void acquireWakeLock();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityOrPageShow);
+    window.addEventListener("pageshow", handleVisibilityOrPageShow);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityOrPageShow);
+      window.removeEventListener("pageshow", handleVisibilityOrPageShow);
+    };
+  }, [acquireWakeLock, connecting]);
 
   useEffect(() => {
     return () => {
       if (thinkingTimerRef.current) window.clearTimeout(thinkingTimerRef.current);
       if (safetyShieldTimerRef.current) window.clearTimeout(safetyShieldTimerRef.current);
+      releaseWakeLock();
       stopSession(true);
       stopCamera();
       noiseRef.current?.stop();
     };
-  }, [stopSession, stopCamera]);
+  }, [releaseWakeLock, stopSession, stopCamera]);
 
   // Keep Vision <video> element bound when switching into live camera mode
   useEffect(() => {
@@ -731,6 +781,22 @@ export const TechnicianCopilot: React.FC<Props> = ({
       }
 
       micStreamRef.current = stream;
+      const onTrackEnded = () => {
+        if (
+          manualStopRef.current ||
+          !liveConnectedRef.current ||
+          !wsRef.current ||
+          wsRef.current.readyState !== WebSocket.OPEN ||
+          micStreamRef.current !== stream
+        ) {
+          return;
+        }
+        void retryMicRef.current();
+      };
+      stream.getAudioTracks().forEach((track) => {
+        track.addEventListener("ended", onTrackEnded, { once: true });
+      });
+
       await inputCtx.audioWorklet.addModule("/pcm-capture-worklet.js");
 
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -784,11 +850,12 @@ export const TechnicianCopilot: React.FC<Props> = ({
       setTextOnlyMode(false);
       setWarningMsg(null);
     },
-    []
+    [sendAudioConditions]
   );
 
   const retryMic = useCallback(async () => {
     setErrorMsg(null);
+    cleanupAudioInput();
     // Synchronous AudioContext creation inside click handler
     const inputCtx = new AudioContext({ sampleRate: MIC_SAMPLE_RATE });
     inputAudioCtxRef.current = inputCtx;
@@ -813,6 +880,10 @@ export const TechnicianCopilot: React.FC<Props> = ({
       onToast({ tone: "warning", title: "Microphone unavailable", detail: msg });
     }
   }, [attachMicrophoneWorklet, cleanupAudioInput, onToast]);
+
+  useEffect(() => {
+    retryMicRef.current = retryMic;
+  }, [retryMic]);
 
   const startSession = useCallback(
     async (opts?: { textOnly?: boolean; codeOverride?: string; _isRetry?: boolean }) => {
@@ -921,6 +992,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
           setConnecting(false);
           setConnected(true);
           onSessionStateChange?.(true);
+          void acquireWakeLock();
           onJudgeEvent((prev) => ({ ...prev, nativeAudioConnected: true }));
           onToast({
             tone: "success",
@@ -1318,7 +1390,6 @@ export const TechnicianCopilot: React.FC<Props> = ({
       };
 
       ws.onclose = (ev) => {
-        const wasSessionReady = sessionReadyRef.current;
         const wasLiveConnected = liveConnectedRef.current;
         teardownAttempt();
 
@@ -1344,14 +1415,20 @@ export const TechnicianCopilot: React.FC<Props> = ({
           return;
         }
 
-        // Auto-retry up to 2 times (1.5s, 3s) if closed with 1006 (or errored) BEFORE session_ready
-        if (!wasSessionReady && (ev.code === 1006 || wsErrored) && retryAttemptRef.current < 2) {
+        // Auto-reconnect on unexpected close with 1 s, 2 s, 4 s backoff before showing Retry
+        const BACKOFF_MS = [1000, 2000, 4000];
+        if (
+          ev.code !== 4401 &&
+          ev.code !== 4429 &&
+          (ev.code !== 1000 || wsErrored) &&
+          retryAttemptRef.current < BACKOFF_MS.length
+        ) {
           const attempt = retryAttemptRef.current + 1;
           retryAttemptRef.current = attempt;
-          const backoffMs = attempt === 1 ? 1500 : 3000;
+          const backoffMs = BACKOFF_MS[attempt - 1];
           setConnected(false);
           setConnecting(true);
-          setReconnectLabel(`Reconnecting… (${attempt}/2)`);
+          setReconnectLabel(`Reconnecting… (${attempt}/${BACKOFF_MS.length})`);
           retryTimerRef.current = window.setTimeout(() => {
             void startSession({
               textOnly: preferTextOnly,
@@ -1363,7 +1440,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
         }
 
         setReconnectLabel(null);
-        if (!wasLiveConnected) {
+        if (!wasLiveConnected || ev.code !== 1000) {
           const closeMsg =
             ev.reason ||
             (ev.code && ev.code !== 1000
@@ -1375,6 +1452,7 @@ export const TechnicianCopilot: React.FC<Props> = ({
       };
     },
     [
+      acquireWakeLock,
       activeAlarmCode,
       activeLangMeta.englishName,
       activeLangMeta.htmlLang,
@@ -2407,6 +2485,50 @@ export const TechnicianCopilot: React.FC<Props> = ({
                   agentLang={captionAgentLang}
                   activityTick={captionActivityTick}
                 />
+
+                {/* Always-visible Text Input + Quick-Reply Chips in Call Focus mode */}
+                {focusSheet !== "transcript" && (
+                  <div className="pt-2 border-t border-[var(--hud-border)] space-y-2">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        sendTextUtterance(textInput);
+                      }}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        lang={activeLangMeta.htmlLang}
+                        value={textInput}
+                        onChange={(e) => setTextInput(e.target.value)}
+                        placeholder={ui.typePlaceholder}
+                        className="flex-1 min-h-[56px] px-3.5 py-2 text-[15px] rounded-xl border border-[var(--hud-border)] bg-[var(--hud-input-bg)] placeholder:text-[var(--hud-text-muted)]"
+                      />
+                      <button
+                        type="submit"
+                        lang={activeLangMeta.htmlLang}
+                        className="hud-btn min-h-[56px] px-5 py-2.5 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#07090D] text-sm font-bold inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        <Send className="w-4 h-4" />
+                        <span>{ui.sendBtn}</span>
+                      </button>
+                    </form>
+
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+                      {ui.quickChips.map((phrase) => (
+                        <button
+                          key={phrase}
+                          type="button"
+                          lang={activeLangMeta.htmlLang}
+                          onClick={() => sendTextUtterance(phrase)}
+                          className="hud-btn min-h-[56px] px-4 py-2 rounded-full border border-[var(--hud-border)] bg-[var(--hud-chip-bg)] hover:border-[#22D3EE]/60 text-xs whitespace-nowrap shrink-0"
+                        >
+                          {phrase}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Icon-only bottom dock: 1-tap vision controls + collapsed panel sheets (all >= 56px) */}
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-2 border-t border-[var(--hud-border)]">
